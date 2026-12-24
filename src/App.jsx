@@ -1,48 +1,58 @@
 import React, { useRef, useState, useEffect, useReducer } from 'react';
 
-/* ---------- State & engine (di luar React agar render canvas cepat) ---------- */
+/* ---------- State & engine ---------- */
 const S = { bpm: 128, slots: [], texts: [], audio: null, int: 1, fx: 'mix' };
 const R = { playing: false, t0: 0, raf: 0, rec: null, last: -1, acx: null, dest: null, src: null, chunks: [], mime: '', cv: null, pg: null, ui: {} };
-const newSlot = () => ({ dur: 2, url: null, type: null, el: null, name: '' });
+const newSlot = (dur = 2) => ({ dur, url: null, type: null, el: null, name: '' });
 const newText = (t = 'TEKS BARU', y = 50) => ({ t, font: 'Impact', color: '#ffffff', size: 64, x: 50, y });
+
+/* Preset beat JJ bawaan (durasi dalam beat) */
+const PRESETS = {
+  3: { bpm: 128, durs: [4, 4, 4] },
+  5: { bpm: 130, durs: [2, 2, 2, 2, 4] },
+  8: { bpm: 134, durs: [1, 1, 2, 1, 1, 2, 2, 2] },
+};
 
 function detect(v) {
   v = v.trim();
-  if (/tiktok\.com|vt\.tiktok|vm\.tiktok/i.test(v)) return 'tiktok';
-  if (/capcut\.com|capcut/i.test(v)) return 'capcut';
-  if (/^</.test(v) || /^[\[{]/.test(v) || /layer|alight|motion/i.test(v)) return 'am';
+  if (/tiktok\.com/i.test(v)) return 'tiktok';
+  if (/capcut/i.test(v)) return 'capcut';
+  if (/^<|^[\[{]/.test(v) || /alight/i.test(v)) return 'am';
+  if (/^https?:\/\//i.test(v)) return 'link';
   return 'unknown';
 }
 function walk(o, f, k) { f(o, k); if (o && typeof o === 'object') for (const x in o) walk(o[x], f, x); }
+
+/* Parser Alight Motion: XML via DOMParser (fallback JSON) */
 function parseAM(raw) {
   const r = { slots: 0, texts: [], bpm: null };
-  try {
+  raw = raw.trim();
+  if (/^[\[{]/.test(raw)) {
     const j = JSON.parse(raw);
     walk(j, (v, k) => {
       if (typeof v === 'string' && /^(text|string|content)$/i.test(k) && v.length < 80) r.texts.push(v);
       if (/bpm/i.test(k) && +v) r.bpm = +v;
-      if (typeof v === 'string' && /image|video|media/i.test(k + v) && /type/i.test(k)) r.slots++;
+      if (typeof v === 'string' && /type/i.test(k) && /image|video|media/i.test(v)) r.slots++;
     });
-    return r;
-  } catch (e) {}
-  try {
+  } else {
     const d = new DOMParser().parseFromString(raw, 'text/xml');
+    if (d.querySelector('parsererror')) throw new Error('XML tidak valid');
     d.querySelectorAll('*').forEach((el) => {
-      const n = el.tagName.toLowerCase();
-      if (/image|video|media|bitmap/.test(n)) r.slots++;
-      for (const a of el.attributes) {
-        const an = a.name.toLowerCase();
-        if (/^(text|string|content)$/.test(an) && a.value && a.value.length < 80) r.texts.push(a.value);
-        if (an === 'bpm' && +a.value) r.bpm = +a.value;
-      }
-      const tc = el.textContent.trim();
-      if (/^(text|string)$/.test(n) && el.children.length === 0 && tc && tc.length < 80) r.texts.push(tc);
+      const n = el.localName.toLowerCase();
+      if (/image|video|bitmap|media/.test(n)) r.slots++;
+      const bpm = el.getAttribute('bpm'); if (bpm && +bpm) r.bpm = +bpm;
+      const attr = ['text', 'string', 'content', 'value'].map((a) => el.getAttribute(a)).find(Boolean);
+      if (/text/.test(n)) {
+        const v = attr || (el.children.length === 0 ? el.textContent.trim() : '');
+        if (v && v.length < 80) r.texts.push(v);
+      } else if (el.getAttribute('text') && el.getAttribute('text').length < 80) r.texts.push(el.getAttribute('text'));
     });
-  } catch (e) {}
+  }
+  r.texts = [...new Set(r.texts)];
   return r;
 }
-function build(n, texts, bpm) {
-  S.slots = Array.from({ length: Math.max(2, Math.min(n || 6, 20)) }, newSlot);
+function build(durs, texts, bpm) {
+  S.slots = durs.map((d) => newSlot(d));
   S.texts = (texts.length ? texts.slice(0, 6) : ['JUDUL KAMU']).map((t, i) => newText(t, 20 + i * 14));
   if (bpm) S.bpm = bpm;
 }
@@ -110,7 +120,8 @@ function stopPlay() {
 function startExport(h) {
   if (!window.MediaRecorder) { R.ui.setEm('Browser tidak mendukung perekaman. Gunakan Chrome/Edge/Firefox terbaru.'); return; }
   R.cv.width = h === 1080 ? 1080 : 720; R.cv.height = h === 1080 ? 1920 : 1280;
-  const st = R.cv.captureStream(30);
+  let st;
+  try { st = R.cv.captureStream(30); } catch (e) { R.ui.setEm('Canvas terkunci oleh media lintas-domain. Unggah ulang media dari galeri.'); return; }
   if (S.audio) {
     try {
       R.acx = R.acx || new (window.AudioContext || window.webkitAudioContext)();
@@ -141,10 +152,11 @@ function finishRec() {
 /* ---------- UI ---------- */
 const card = 'rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 mb-3';
 const inp = 'w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-2 py-2';
-const btn = 'rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-semibold px-4 py-2';
+const btn = 'rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white font-semibold px-4 py-2';
 const btn2 = 'rounded-xl bg-zinc-200 dark:bg-zinc-800 font-semibold px-3 py-2';
 const H2 = ({ children }) => <h2 className="text-xs uppercase tracking-wider text-zinc-500 mb-2">{children}</h2>;
 const FONTS = ['Impact', 'Arial Black', 'Georgia', 'Courier New', 'Comic Sans MS', 'system-ui'];
+const absUrl = (u) => (!u ? '' : u.startsWith('/') ? 'https://www.tikwm.com' + u : u);
 
 export default function App() {
   const [, up] = useReducer((x) => x + 1, 0);
@@ -154,28 +166,76 @@ export default function App() {
   const [em, setEm] = useState('');
   const [playing, setPlaying] = useState(false);
   const [res, setRes] = useState('720');
+  const [busy, setBusy] = useState(false);
+  const [presets, setPresets] = useState(false);
+  const [refUrl, setRefUrl] = useState('');
 
   useEffect(() => {
     R.cv = cvRef.current; R.pg = pgRef.current; R.ui = { setPlaying, setEm };
-    build(6, ['JEDAG JEDUG', 'NAMA KAMU'], 128); up(); frame(0);
+    build(PRESETS[5].durs, ['JEDAG JEDUG', 'NAMA KAMU'], PRESETS[5].bpm); up(); frame(0);
     return () => stopPlay();
   }, []);
 
+  const set = (o, k, v) => { o[k] = v; up(); };
+  const setAudioSrc = (src) => {
+    if (S.audio) S.audio.pause();
+    const a = new Audio(src); a.preload = 'auto'; S.audio = a; R.src = null;
+  };
+  const applyPreset = (n) => {
+    const p = PRESETS[n]; build(p.durs, S.texts.map((x) => x.t), p.bpm);
+    setPresets(false); setMsg(`Preset JJ ${n} foto dimuat (${p.bpm} BPM). Ganti tiap slot dengan foto/video dari galeri.`); up();
+  };
+  const fail = (why) => {
+    setMsg(`${why}\nTenang, kamu tetap bisa lanjut: pilih preset beat JJ di bawah, lalu pakai musik dari link TikTok atau file MP3 dari galeri.`);
+    setPresets(true);
+  };
+
+  async function loadTikTok(link) {
+    setBusy(true); setRefUrl(''); setPresets(false); setMsg('Mengambil data dari TikTok…');
+    try {
+      const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 15000);
+      const r = await fetch('https://www.tikwm.com/api/?url=' + encodeURIComponent(link), { signal: ctl.signal });
+      clearTimeout(to);
+      const j = await r.json();
+      if (!j || j.code !== 0 || !j.data) throw new Error((j && j.msg) || 'respons kosong');
+      const play = absUrl(j.data.play), music = absUrl(j.data.music || (j.data.music_info && j.data.music_info.play));
+      if (!play && !music) throw new Error('video dan musik tidak ditemukan');
+      build(PRESETS[8].durs, S.texts.map((x) => x.t), 130);
+      let note = '';
+      if (music) {
+        try { // blob agar bisa direkam saat export
+          const b = await (await fetch(music)).blob();
+          setAudioSrc(URL.createObjectURL(b)); note = 'Musik asli dimuat sebagai audio latar.';
+        } catch (e) {
+          setAudioSrc(music); note = 'Musik dimuat untuk preview, tetapi server memblokir salinan, sehingga hasil export bisa tanpa suara. Unduh MP3-nya lalu unggah manual bila perlu.';
+        }
+      } else note = 'Musik tidak tersedia di link ini; unggah MP3 manual.';
+      if (play) setRefUrl(play);
+      setMsg(`Berhasil: ${j.data.title ? '"' + String(j.data.title).slice(0, 60) + '" — ' : ''}video referensi (tanpa watermark) tampil di bawah preview. ${note}\nPreset 8 slot 130 BPM dibuat. Sesuaikan BPM dengan memutar video referensi.`);
+    } catch (e) {
+      fail(`Gagal membaca link TikTok (${e.name === 'AbortError' ? 'waktu habis' : e.message}). Layanan pembaca gratis kadang sibuk atau membatasi 1 permintaan per detik.`);
+    }
+    setBusy(false); up();
+  }
+  function applyAM(raw, from) {
+    try {
+      const p = parseAM(raw);
+      if (!p.slots && !p.texts.length) { fail(`Tidak ada tag <image>, <video>, atau <text> di ${from}.`); return; }
+      const n = Math.max(2, Math.min(p.slots || 6, 20));
+      build(Array.from({ length: n }, () => 2), p.texts, p.bpm); setPresets(false);
+      setMsg(`Preset Alight Motion terbaca dari ${from}: ${n} slot media, ${S.texts.length} teks${p.bpm ? `, ${p.bpm} BPM` : ''}.\nParser bersifat heuristik; cek dan sesuaikan hasilnya.`);
+    } catch (e) { fail(`Preset tidak bisa dibaca (${e.message}).`); }
+    up();
+  }
   const load = () => {
     const v = text.trim(); if (!v) { setMsg('Tempel link atau preset dulu.'); return; }
     const k = detect(v);
-    if (k === 'am') {
-      const p = parseAM(v); build(p.slots || 6, [...new Set(p.texts)], p.bpm);
-      setMsg(`Preset Alight Motion terbaca: ~${S.slots.length} slot, ${S.texts.length} teks${p.bpm ? `, ${p.bpm} BPM` : ''}.\nParser bersifat heuristik; sesuaikan bila ada yang meleset.`);
-    } else if (k === 'tiktok') {
-      build(8, ['TEKS KAMU'], 130);
-      setMsg('Link TikTok dikenali. Browser tidak bisa mengunduh video TikTok langsung (CORS & hak cipta), jadi dibuat kerangka JJ standar (8 slot, 130 BPM). Simpan audio aslinya lalu unggah lewat kolom Audio.');
-    } else if (k === 'capcut') {
-      build(8, ['TEKS KAMU'], 120);
-      setMsg('Link CapCut dikenali. Format template CapCut tertutup, jadi dibuat kerangka 8 slot. Atur slot, BPM, dan musik secara manual.');
-    } else { build(6, [], 128); setMsg('Format tidak dikenali. Kerangka standar dibuat.'); }
-    up();
+    if (k === 'tiktok') loadTikTok(v);
+    else if (k === 'am') applyAM(v, 'teks yang ditempel');
+    else if (k === 'capcut') fail('Link CapCut itu tertutup, jadi tidak bisa dibaca otomatis.');
+    else fail(k === 'link' ? 'Link ini dilindungi server dan tidak bisa dibaca otomatis dari browser.' : 'Format tidak dikenali.');
   };
+  const onXml = async (f) => { if (f) applyAM(await f.text(), `file ${f.name}`); };
   const setMedia = (s, f) => {
     if (!f) return;
     if (s.url) URL.revokeObjectURL(s.url);
@@ -184,11 +244,6 @@ export default function App() {
     if (s.type === 'v') { el.muted = true; el.loop = true; el.playsInline = true; el.preload = 'auto'; }
     el.src = s.url; s.el = el; up();
   };
-  const setAudio = (f) => {
-    if (!f) return; if (S.audio) S.audio.pause();
-    const a = new Audio(URL.createObjectURL(f)); a.preload = 'auto'; S.audio = a; R.src = null; up();
-  };
-  const set = (o, k, v) => { o[k] = v; up(); };
 
   return (
     <div className="max-w-4xl mx-auto p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]">
@@ -197,12 +252,20 @@ export default function App() {
 
       <div className={card}>
         <H2>1. Muat template</H2>
-        <textarea className={inp} rows={3} value={text} onChange={(e) => setText(e.target.value)} placeholder="Tempel link TikTok / CapCut, atau XML/JSON preset Alight Motion…" />
-        <div className="flex gap-2 mt-2">
-          <button className={btn + ' flex-1'} onClick={load}>Proses / Muat Template</button>
-          <button className={btn2} onClick={() => { build(6, ['JEDAG JEDUG', 'NAMA KAMU'], 128); setMsg('Template contoh dimuat.'); up(); }}>Contoh</button>
+        <textarea className={inp} rows={3} value={text} onChange={(e) => setText(e.target.value)} placeholder="Tempel link TikTok / CapCut, atau isi XML preset Alight Motion…" />
+        <div className="flex flex-wrap gap-2 mt-2">
+          <button className={btn + ' flex-1'} disabled={busy} onClick={load}>{busy ? 'Memproses…' : 'Proses / Muat Template'}</button>
+          <label className={btn2 + ' cursor-pointer'}>Upload File .XML Alight Motion
+            <input className="hidden" type="file" accept=".xml,text/xml,application/xml" onChange={(e) => { onXml(e.target.files[0]); e.target.value = ''; }} /></label>
+          <button className={btn2} onClick={() => setPresets(true)}>Preset JJ</button>
         </div>
         {msg && <p className="text-sm text-zinc-500 mt-2 whitespace-pre-wrap">{msg}</p>}
+        {presets && (
+          <div className="mt-2 rounded-xl border border-violet-300 dark:border-violet-800 p-2">
+            <p className="text-sm mb-2">Pilih preset beat JJ bawaan:</p>
+            <div className="flex gap-2">{[3, 5, 8].map((n) => <button key={n} className={btn + ' flex-1'} onClick={() => applyPreset(n)}>{n} foto</button>)}</div>
+          </div>
+        )}
       </div>
 
       <div className="grid gap-3 md:grid-cols-[340px_1fr]">
@@ -219,6 +282,12 @@ export default function App() {
             <button className={btn + ' whitespace-nowrap'} onClick={() => startExport(+res)}>⬇ Export</button>
           </div>
           {em && <p className="text-xs text-zinc-500 mt-2">{em}</p>}
+          {refUrl && (
+            <div className="mt-3">
+              <p className="text-xs text-zinc-500 mb-1">Video referensi beat JJ (tanpa watermark)</p>
+              <video src={refUrl} controls playsInline className="w-full max-w-[340px] mx-auto rounded-xl bg-black" />
+            </div>
+          )}
         </div>
 
         <div>
@@ -230,7 +299,7 @@ export default function App() {
                 <select className={inp} value={S.fx} onChange={(e) => set(S, 'fx', e.target.value)}>
                   <option value="mix">Mix</option><option value="zoom">Zoom</option><option value="shake">Shake</option><option value="flash">Flash</option>
                 </select></label>
-              <label className="text-sm">Audio (mp3/m4a/video)<input className={inp} type="file" accept="audio/*,video/*" onChange={(e) => setAudio(e.target.files[0])} /></label>
+              <label className="text-sm">Audio (mp3/m4a/video)<input className={inp} type="file" accept="audio/*,video/*" onChange={(e) => { const f = e.target.files[0]; if (f) { setAudioSrc(URL.createObjectURL(f)); up(); } }} /></label>
               <label className="text-sm">Intensitas<input className="w-full mt-3" type="range" min={0} max={2} step={0.1} value={S.int} onChange={(e) => set(S, 'int', +e.target.value)} /></label>
             </div>
           </div>
