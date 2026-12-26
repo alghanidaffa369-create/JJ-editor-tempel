@@ -1,0 +1,12 @@
+[
+  { "id": "beat-drop", "title": "Beat Drop Klasik", "ratio": "9:16", "bpm": 128, "fx": "mix", "hue": 265, "slots": [4, 4, 4], "desc": "Tiga foto besar, potongan tiap 4 beat." },
+  { "id": "flash-kilat", "title": "Flash Kilat", "ratio": "9:16", "bpm": 130, "fx": "flash", "hue": 200, "slots": [2, 2, 2, 2, 4], "desc": "Potongan cepat dengan flash putih di tiap ketukan." },
+  { "id": "zoom-pulse", "title": "Zoom Pulse", "ratio": "1:1", "bpm": 126, "fx": "zoom", "hue": 330, "slots": [2, 2, 2, 2, 2], "desc": "Zoom berdenyut mengikuti beat, format kotak." },
+  { "id": "shake-bass", "title": "Shake Bass", "ratio": "9:16", "bpm": 134, "fx": "shake", "hue": 12, "slots": [2, 2, 1, 1, 2, 2], "desc": "Getar kuat saat bass, cocok untuk foto aksi." },
+  { "id": "story-kilat", "title": "Story Kilat", "ratio": "1:1", "bpm": 120, "fx": "mix", "hue": 150, "slots": [2, 2, 2, 2, 2, 2], "desc": "Enam foto kotak berdurasi sama." },
+  { "id": "glow-night", "title": "Glow Night", "ratio": "9:16", "bpm": 132, "fx": "mix", "hue": 285, "slots": [1, 1, 2, 2, 1, 1, 4], "desc": "Intro cepat lalu ditutup satu foto panjang." },
+  { "id": "memories-cut", "title": "Memories Cut", "ratio": "1:1", "bpm": 118, "fx": "zoom", "hue": 40, "slots": [2, 2, 2, 2, 2, 2, 4], "desc": "Kumpulan kenangan, akhir ditahan lebih lama." },
+  { "id": "mega-mix", "title": "Mega Mix", "ratio": "9:16", "bpm": 136, "fx": "mix", "hue": 340, "slots": [1, 1, 1, 1, 2, 1, 1, 1, 1, 2], "desc": "Sepuluh foto dengan ritme cepat dan jeda di tengah." },
+  { "id": "square-mix", "title": "Square Mix", "ratio": "1:1", "bpm": 128, "fx": "flash", "hue": 175, "slots": [1, 1, 1, 1, 1, 1, 1, 1, 2, 2], "desc": "Sepuluh foto kotak, delapan potongan kilat lalu dua panjang." },
+  { "id": "mini-trio", "title": "Mini Trio", "ratio": "1:1", "bpm": 124, "fx": "shake", "hue": 95, "slots": [2, 4, 2], "desc": "Tiga foto kotak, yang tengah paling lama." }
+]
