@@ -1,12 +1,13 @@
 import React, { useRef, useState, useEffect, useReducer } from 'react';
 import JSZip from 'jszip';
 import TEMPLATES from './templates.json';
+import { renderFrameWithEffects, autoPreset, evalKf } from './effectsEngine.js';
 
 /* ================= State ================= */
-const S = { bpm: 128, slots: [], texts: [], audio: null, an: null, hits: null, cuts: [], total: 0, int: 1, fx: 'mix', ratio: '9:16', locked: false };
+const S = { bpm: 128, slots: [], texts: [], audio: null, an: null, hits: null, cuts: [], total: 0, int: 1, style: 'auto', ratio: '9:16', locked: false };
 const R = { playing: false, t0: 0, raf: 0, rec: null, last: -1, acx: null, dest: null, src: null, chunks: [], mime: '', cv: null, pg: null, ui: {} };
-const newSlot = (dur = 2) => ({ dur, sec: null, fx: null, kf: null, url: null, type: null, el: null, name: '' });
-const newText = (t = 'TEKS BARU', y = 50) => ({ t, font: 'Impact', color: '#ffffff', size: 64, x: 50, y, span: null, kf: null });
+const newSlot = (dur = 2) => ({ dur, sec: null, kf: null, url: null, type: null, el: null, name: '' });
+const newText = (t = 'TEKS', y = 50) => ({ t, font: 'Impact', color: '#ffffff', size: 64, x: 50, y, span: null, kf: null });
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const sizeOf = (ratio, h) => { const W = h === 1080 ? 1080 : 720; return [W, ratio === '1:1' ? W : Math.round(W * 16 / 9)]; };
 function applySize(h = 720) { const [W, H] = sizeOf(S.ratio, h); R.cv.width = W; R.cv.height = H; }
@@ -18,7 +19,7 @@ async function analyze(arrayBuf) {
   const sr = 22050, dur = Math.min(ab.duration, 60);
   const off = new OfflineAudioContext(1, Math.ceil(dur * sr), sr);
   const src = off.createBufferSource(); src.buffer = ab;
-  const lp = off.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 150; // fokus pada bass/kick
+  const lp = off.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 150; // fokus bass/kick
   src.connect(lp); lp.connect(off.destination); src.start(0, 0, dur);
   const d = (await off.startRendering()).getChannelData(0);
   const hop = 512, win = 1024, n = Math.floor((d.length - win) / hop);
@@ -56,7 +57,7 @@ function plan() {
   const cuts = [0]; let acc = 0;
   for (let i = 0; i < n - 1; i++) {
     acc += w[i]; let t = acc / ws * total;
-    if (S.an && S.an.onsets.length) { // tempel potongan ke hentakan bass terdekat
+    if (S.an && S.an.onsets.length) { // potongan menempel ke hentakan bass terdekat
       let best = null, bd = 1e9;
       for (const x of S.an.onsets) { const dd = Math.abs(x - t); if (dd < bd) { bd = dd; best = x; } }
       if (best != null && bd < Math.max(0.15, 0.4 * w[i])) t = best;
@@ -101,7 +102,6 @@ const timeNode = (el) => {
 };
 const unitOf = (ti) => (Math.max(ti.in, ti.out) > 600 ? 1000 : 1);
 const num = (v) => { const n = parseFloat(String(v).split(/[ ,]/)[0]); return isNaN(n) ? null : n; };
-/* Keyframe scale/rotation/alpha -> waktu dinormalisasi 0..1 sepanjang layer */
 function tracksOf(root, t0, len, unit) {
   const tr = { scale: [], rotation: [], alpha: [] };
   root.querySelectorAll('*').forEach((k) => {
@@ -181,63 +181,27 @@ function build(items, texts, bpm, locked) {
   S.locked = locked; plan();
 }
 
-/* ================= Render ================= */
-const ease = (x) => 1 - Math.pow(1 - clamp(x), 3);
-const evalT = (a, u, def) => {
-  if (!a || !a.length) return def;
-  if (u <= a[0].t) return a[0].v;
-  for (let i = 1; i < a.length; i++) if (u <= a[i].t) { const p = a[i - 1], q = a[i], k = (u - p.t) / Math.max(1e-6, q.t - p.t); return p.v + (q.v - p.v) * k; }
-  return a[a.length - 1].v;
-};
-function cover(cx, el, w, h, W, H) { const r = Math.max(W / w, H / h), dw = w * r, dh = h * r; cx.drawImage(el, (W - dw) / 2, (H - dh) / 2, dw, dh); }
-function drawMedia(cx, s, W, H, idx, play) {
-  if (s.el) {
-    if (s.type === 'v') {
-      if (play && idx !== R.last) { S.slots.forEach((o) => o.type === 'v' && o.el && o.el.pause()); try { s.el.currentTime = 0; s.el.play(); } catch (e) {} }
-      if (s.el.videoWidth) cover(cx, s.el, s.el.videoWidth, s.el.videoHeight, W, H);
-    } else if (s.el.naturalWidth) cover(cx, s.el, s.el.naturalWidth, s.el.naturalHeight, W, H);
-    return;
-  }
-  const g = cx.createLinearGradient(0, 0, W, H), h = (idx * 57) % 360;
-  g.addColorStop(0, `hsl(${h},70%,40%)`); g.addColorStop(1, `hsl(${h + 60},70%,20%)`);
-  cx.fillStyle = g; cx.fillRect(0, 0, W, H);
-  cx.fillStyle = 'rgba(255,255,255,.55)'; cx.font = `${W / 9}px system-ui`; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.fillText('Foto ' + (idx + 1), W / 2, H / 2);
-}
+/* ================= Render (memakai effectsEngine) ================= */
 function frame(t) {
   const cv = R.cv; if (!cv) return;
-  const cx = cv.getContext('2d'), W = cv.width, H = cv.height, sc = W / 720;
-  cx.setTransform(1, 0, 0, 1, 0, 0); cx.globalAlpha = 1; cx.fillStyle = '#000'; cx.fillRect(0, 0, W, H);
-  const n = S.slots.length;
-  if (!n) { cx.fillStyle = 'rgba(255,255,255,.5)'; cx.font = `${34 * sc}px system-ui`; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.fillText('Pilih template atau tempel link', W / 2, H / 2); return; }
+  const cx = cv.getContext('2d'), W = cv.width, H = cv.height, n = S.slots.length;
+  if (!n) {
+    cx.setTransform(1, 0, 0, 1, 0, 0); cx.globalAlpha = 1; cx.fillStyle = '#000'; cx.fillRect(0, 0, W, H);
+    cx.fillStyle = 'rgba(255,255,255,.5)'; cx.font = `${34 * W / 720}px system-ui`; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.fillText('Pilih template atau tempel link', W / 2, H / 2); return;
+  }
   let idx = 0; for (let i = 0; i < n; i++) if (S.cuts[i] <= t) idx = i;
   const s = S.slots[idx], end = idx < n - 1 ? S.cuts[idx + 1] : S.total, lt = t - S.cuts[idx], u = clamp(lt / Math.max(0.01, end - S.cuts[idx]));
-  const { dt, i: hi } = hitInfo(t), pulse = Math.exp(-dt * 9) * S.int;
-  const fx = s.fx || S.fx, kf = s.kf;
-  const uz = !kf && (fx === 'mix' || fx === 'zoom'), us = !kf && (fx === 'mix' || fx === 'shake'), uf = fx === 'mix' || fx === 'flash';
-  const z = evalT(kf && kf.scale, u, 1) * (1 + (uz ? 0.12 * pulse : 0));
-  const rot = evalT(kf && kf.rotation, u, 0) * Math.PI / 180 + (us ? (Math.random() - 0.5) * 0.02 * pulse : 0);
-  const al = clamp(evalT(kf && kf.alpha, u, 1));
-  const sx = us ? (Math.random() - 0.5) * 28 * pulse * sc : 0, sy = us ? (Math.random() - 0.5) * 28 * pulse * sc : 0;
-  const slide = idx > 0 && lt < 0.2 ? 1 - ease(lt / 0.2) : 0; // transisi slide di tiap pergantian foto
-  if (slide > 0) drawMedia(cx, S.slots[idx - 1], W, H, idx - 1, false);
-  cx.save(); cx.globalAlpha = al; cx.translate(W / 2 + sx + slide * W * 0.6, H / 2 + sy); cx.scale(z, z); cx.rotate(rot); cx.translate(-W / 2, -H / 2);
-  drawMedia(cx, s, W, H, idx, true); cx.restore(); R.last = idx;
-  if (uf) {
-    let a = lt < 0.12 ? 0.5 * (1 - lt / 0.12) : 0;
-    if (hi >= 0 && hi % 4 === 0) a = Math.max(a, 0.35 * pulse);
-    if (a > 0.01) { cx.fillStyle = `rgba(255,255,255,${Math.min(a, 0.7)})`; cx.fillRect(0, 0, W, H); }
-  }
+  if (s.type === 'v' && idx !== R.last) { S.slots.forEach((o) => o.type === 'v' && o.el && o.el.pause()); try { s.el.currentTime = 0; s.el.play(); } catch (e) {} }
+  const { dt, i: hi } = hitInfo(t), beat = clamp(Math.exp(-dt * 9) * S.int);
   const fr = t / S.total;
-  S.texts.forEach((x) => {
-    if (x.span && (fr < x.span[0] || fr > x.span[1])) return;
+  const texts = S.texts.filter((x) => !x.span || (fr >= x.span[0] && fr <= x.span[1])).map((x) => {
     const uu = x.span ? (fr - x.span[0]) / Math.max(1e-6, x.span[1] - x.span[0]) : 0;
-    cx.save(); cx.globalAlpha = clamp(evalT(x.kf && x.kf.alpha, uu, 1));
-    cx.translate(x.x / 100 * W, x.y / 100 * H); cx.rotate(evalT(x.kf && x.kf.rotation, uu, 0) * Math.PI / 180);
-    const ts = evalT(x.kf && x.kf.scale, uu, 1); cx.scale(ts, ts);
-    cx.font = `${x.size * sc}px "${x.font}",Impact,sans-serif`; cx.textAlign = 'center'; cx.textBaseline = 'middle';
-    cx.lineWidth = 6 * sc; cx.strokeStyle = 'rgba(0,0,0,.85)'; cx.lineJoin = 'round';
-    cx.strokeText(x.t, 0, 0, W * 0.95); cx.fillStyle = x.color; cx.fillText(x.t, 0, 0, W * 0.95); cx.restore();
+    return { t: x.t, font: x.font, color: x.color, size: x.size, x: x.x, y: x.y, alpha: evalKf(x.kf && x.kf.alpha, uu, 1), scale: evalKf(x.kf && x.kf.scale, uu, 1), rot: evalKf(x.kf && x.kf.rotation, uu, 0) };
   });
+  const p = idx > 0 ? S.slots[idx - 1] : null;
+  renderFrameWithEffects(cx, s.el ? { el: s.el, type: s.type } : null, u, beat, S.style === 'auto' ? autoPreset(idx) : S.style, texts,
+    { lt, idx, prev: p ? (p.el ? { el: p.el, type: p.type } : null) : null, hasPrev: !!p, kf: s.kf, strong: hi >= 0 && hi % 4 === 0 });
+  R.last = idx;
   if (R.pg) R.pg.style.width = clamp(t / S.total) * 100 + '%';
 }
 function loop() {
@@ -307,7 +271,6 @@ const inp = 'w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zi
 const btn = 'rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white font-semibold px-4 py-2';
 const btn2 = 'rounded-xl bg-zinc-200 dark:bg-zinc-800 font-semibold px-3 py-2';
 const H2 = ({ children }) => <h2 className="text-xs uppercase tracking-wider text-zinc-500 mb-2">{children}</h2>;
-const FONTS = ['Impact', 'Arial Black', 'Georgia', 'Courier New', 'Comic Sans MS', 'system-ui'];
 
 export default function App() {
   const [, up] = useReducer((x) => x + 1, 0);
@@ -326,13 +289,13 @@ export default function App() {
   useEffect(() => { R.cv = cvRef.current; R.pg = pgRef.current; R.ui = { setPlaying, setEm }; applySize(720); frame(0); return () => stopPlay(); }, []);
 
   const redraw = () => { applySize(720); frame(0); up(); };
-  const setP = (o, k, v) => { o[k] = v; plan(); redraw(); }; // ubah lalu hitung ulang timeline
+  const setP = (o, k, v) => { o[k] = v; plan(); redraw(); };
   const setAudioSrc = (src) => { if (S.audio) S.audio.pause(); const a = new Audio(src); a.preload = 'auto'; S.audio = a; R.src = null; };
   const beatSync = async (ab, label) => {
     try {
       const a = await analyze(ab); S.an = a; if (a.bpm) S.bpm = a.bpm; plan(); redraw();
-      setMsg((m) => `${m}\nAuto-beat (${label}): ${a.bpm ? '~' + a.bpm + ' BPM, ' : ''}${a.onsets.length} hentakan bass terdeteksi. Durasi tiap foto dan efek mengikuti ketukan.`);
-    } catch (e) { S.an = null; plan(); redraw(); setMsg((m) => `${m}\nAuto-beat gagal (${e.message}); memakai ritme standar.`); }
+      setMsg((m) => `${m}\nAuto-beat (${label}): ${a.bpm ? '~' + a.bpm + ' BPM, ' : ''}${a.onsets.length} hentakan bass. Durasi tiap foto dan efek mengikuti ketukan.`);
+    } catch (e) { S.an = null; plan(); redraw(); setMsg((m) => `${m}\nAuto-beat gagal (${e.message}); ritme standar dipakai.`); }
   };
   const setSlotCount = (n) => {
     n = Math.max(1, Math.min(20, Math.round(+n) || 1));
@@ -341,20 +304,20 @@ export default function App() {
     setCount(n); setPicker(false); plan(); redraw();
   };
   const applyTemplate = (t) => {
-    build(t.slots.map((d) => ({ dur: d })), [], t.bpm, true); S.fx = 'mix'; S.ratio = t.ratio; setPicker(false); setRefUrl('');
-    setMsg(`Template "${t.title}": ${t.slots.length} slot (terkunci), rasio ${t.ratio}. Tinggal pilih foto dari galeri.${S.an ? '' : ' Tambahkan musik agar durasi & efek mengikuti ketukan lagu.'}`);
+    build(t.slots.map((d) => ({ dur: d })), [], t.bpm, true); S.ratio = t.ratio; setPicker(false); setRefUrl('');
+    setMsg(`Template "${t.title}": ${t.slots.length} foto (terkunci), tanpa teks, rasio ${t.ratio}. Tinggal pilih foto.${S.an ? '' : ' Tambahkan lagu agar durasi & efek mengikuti ketukan.'}`);
     redraw();
   };
-  const fail = (why) => { setMsg(`${why}\nTidak masalah: pilih template dari katalog, atau tentukan sendiri jumlah foto lalu pakai musik dari link TikTok atau file MP3.`); setPicker(true); up(); };
+  const fail = (why) => { setMsg(`${why}\nTidak masalah: pilih template dari katalog, atau tentukan jumlah foto lalu pakai musik dari link TikTok atau file MP3.`); setPicker(true); up(); };
 
   function applyAM(raw, from) {
     try {
       const p = parseAM(raw);
       build(p.media.map((m) => ({ dur: 2, sec: m.sec, kf: m.kf })), p.texts, p.bpm, p.media.length > 0);
       setCount(p.media.length || 6); setPicker(!p.media.length); setRefUrl('');
-      const nk = S.slots.filter((s) => s.kf).length;
+      const nk = S.slots.filter((s) => s.kf).length, ts = S.slots.filter((s) => s.sec).length;
       setMsg(p.media.length
-        ? `Dibaca dari ${from}: ${p.media.length} slot media (terkunci), ${p.texts.length} teks. Durasi dari inTime/outTime; keyframe scale/rotation/alpha terbaca pada ${nk} slot.${nk ? '' : ' Tidak ada keyframe terbaca, jadi efek beat otomatis dipakai.'}`
+        ? `Dibaca dari ${from}: ${p.media.length} foto/video (terkunci), ${p.texts.length ? p.texts.length + ' teks' : 'tanpa teks'}, durasi dibaca pada ${ts} klip, keyframe pada ${nk} klip.${nk ? '' : ' Keyframe tidak terbaca, jadi racikan efek otomatis dipakai.'}`
         : `Dibaca dari ${from}: tidak ada layer media dengan sumber asli. Tentukan sendiri jumlah foto di bawah.`);
       redraw();
     } catch (e) { fail(`Preset tidak bisa dibaca (${e.message}).`); }
@@ -376,7 +339,7 @@ export default function App() {
       if (j.kind === 'alight') applyAM(j.text, 'link Alight Motion');
       else if (j.kind === 'tiktok') {
         build([], [], null, false); setCount(6); setRefUrl(j.video || ''); setPicker(true);
-        setMsg(`TikTok berhasil dibaca${j.title ? ': "' + j.title.slice(0, 60) + '"' : ''}. Link ini hanya satu video jadi, bukan proyek berlapis: pilih jumlah foto (atau langsung pilih banyak foto dari galeri).`);
+        setMsg(`TikTok terbaca${j.title ? ': "' + j.title.slice(0, 60) + '"' : ''}. Link ini hanya berisi satu video jadi, bukan proyek berlapis: pilih jumlah foto, atau langsung pilih banyak foto dari galeri.`);
         if (j.music) {
           try {
             const b = await (await fetch('/api/fetch-preset?proxy=' + encodeURIComponent(j.music))).blob();
@@ -397,7 +360,7 @@ export default function App() {
     s.url = URL.createObjectURL(f); s.name = f.name; s.type = f.type.startsWith('video') ? 'v' : 'i';
     const el = s.type === 'v' ? document.createElement('video') : new Image();
     if (s.type === 'v') { el.muted = true; el.loop = true; el.playsInline = true; el.preload = 'auto'; }
-    el.src = s.url; s.el = el; frame(0); up();
+    el.src = s.url; s.el = el; el.onload = el.onloadeddata = () => frame(0); up();
   };
   const fillMany = (files) => {
     files = [...files]; if (!files.length) return;
@@ -405,7 +368,7 @@ export default function App() {
     files.slice(0, S.slots.length).forEach((f, i) => setMedia(S.slots[i], f));
     if (files.length > S.slots.length) setMsg(`Preset punya ${S.slots.length} slot, jadi hanya ${S.slots.length} file pertama dipakai.`);
   };
-  const removeSlot = (i) => { const [s] = S.slots.splice(i, 1); if (s.url) URL.revokeObjectURL(s.url); setCount(S.slots.length || 1); plan(); redraw(); };
+  const dur = (i) => ((i < S.slots.length - 1 ? S.cuts[i + 1] : S.total) - S.cuts[i]).toFixed(1);
 
   return (
     <div className="max-w-4xl mx-auto p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]">
@@ -414,11 +377,11 @@ export default function App() {
           <h1 className="text-xl font-bold">🎬 JJ Editor</h1>
           <p className="text-sm text-zinc-500 mb-3">Gratis · tanpa watermark · tanpa login · serba otomatis</p>
         </div>
-        <button className={btn2 + ' !py-1 text-sm'} onClick={() => setAdv((a) => !a)}>{adv ? 'Tutup Mode Lanjutan' : 'Mode Lanjutan'}</button>
+        <button className={btn2 + ' !py-1 text-sm'} onClick={() => setAdv((a) => !a)}>{adv ? 'Tutup Lanjutan' : 'Mode Lanjutan'}</button>
       </div>
 
       <div className={card}>
-        <H2>1. Pilih template</H2>
+        <H2>1. Pilih template atau tempel link</H2>
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
           {TEMPLATES.map((t) => (
             <button key={t.id} onClick={() => applyTemplate(t)} title={t.desc} className="text-left rounded-xl border border-zinc-200 dark:border-zinc-800 p-2 hover:border-violet-500">
@@ -430,8 +393,7 @@ export default function App() {
             </button>
           ))}
         </div>
-        <p className="text-xs text-zinc-500 mt-3 mb-1">Atau tempel link / preset:</p>
-        <textarea className={inp} rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder="Link alight.link / TikTok, atau isi XML preset Alight Motion…" />
+        <textarea className={inp + ' mt-3'} rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder="Link alight.link / TikTok, atau isi XML preset Alight Motion…" />
         <div className="flex flex-wrap gap-2 mt-2">
           <button className={btn + ' flex-1'} disabled={busy} onClick={load}>{busy ? 'Memproses…' : 'Proses / Muat'}</button>
           <label className={btn2 + ' cursor-pointer'}>Upload .XML / .alightmotion
@@ -460,7 +422,7 @@ export default function App() {
           <div className="h-1.5 bg-zinc-200 dark:bg-zinc-800 rounded mt-3 overflow-hidden"><i ref={pgRef} className="block h-full w-0 bg-violet-500" /></div>
           <div className="flex gap-2 mt-3">
             <select className={inp} value={res} onChange={(e) => setRes(e.target.value)}><option value="720">720p</option><option value="1080">1080p HD</option></select>
-            <button className={btn + ' whitespace-nowrap'} onClick={() => startExport(+res)}>⬇ Export MP4</button>
+            <button className={btn + ' whitespace-nowrap'} onClick={() => startExport(+res)}>⬇ Ekspor MP4 Gratis</button>
           </div>
           {em && <p className="text-xs text-zinc-500 mt-2">{em}</p>}
           {refUrl && (
@@ -473,66 +435,52 @@ export default function App() {
 
         <div>
           <div className={card}>
-            <H2>2. Musik</H2>
+            <H2>2. Lagu</H2>
             <label className="block text-sm">Pilih lagu (beat dideteksi otomatis)
               <input className={inp} type="file" accept="audio/*,video/*" onChange={(e) => onMusic(e.target.files[0])} /></label>
-            <p className="text-xs text-zinc-500 mt-1">{S.an ? `Terdeteksi${S.an.bpm ? ' ~' + S.an.bpm + ' BPM' : ''}, ${S.an.onsets.length} hentakan.` : 'Tanpa lagu, ritme standar dipakai.'}</p>
+            <p className="text-xs text-zinc-500 mt-1">{S.an ? `Terdeteksi${S.an.bpm ? ' ~' + S.an.bpm + ' BPM' : ''}, ${S.an.onsets.length} hentakan bass.` : 'Tanpa lagu, ritme standar dipakai.'}</p>
           </div>
 
           <div className={card}>
-            <H2>3. Foto / video ({S.slots.length}{S.locked ? ' · terkunci sesuai preset' : ''})</H2>
-            {!S.slots.length && <p className="text-sm text-zinc-500 mb-2">Pilih template atau tempel link dulu.</p>}
+            <H2>3. Klik kotak untuk memilih foto ({S.slots.length}{S.locked ? ' · terkunci sesuai preset' : ''}{S.texts.length ? '' : ' · tanpa teks'})</H2>
+            {!S.slots.length && <p className="text-sm text-zinc-500">Pilih template atau tempel link dulu.</p>}
             {S.slots.length > 0 && (
               <label className={btn + ' block text-center cursor-pointer mb-2'}>Pilih semua dari galeri sekaligus
                 <input className="hidden" type="file" multiple accept="image/*,video/*" onChange={(e) => { fillMany(e.target.files); e.target.value = ''; }} /></label>
             )}
-            {S.slots.map((s, i) => (
-              <div key={i} className="flex items-center gap-2 border border-zinc-200 dark:border-zinc-800 rounded-xl p-1.5 mb-1.5">
-                <b className="w-6 text-center">{i + 1}</b>
-                <span className="flex-1 truncate text-sm text-zinc-500">{s.name || '(kosong)'}</span>
-                {adv && <>
-                  <input className="w-16 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-1 py-1" type="number" min={0.5} max={16} step={0.5} value={s.dur} title="Durasi (beat)" onChange={(e) => { s.sec = null; setP(s, 'dur', Math.max(0.5, +e.target.value || 1)); }} />
-                  <select className="rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-1 py-1 text-sm" value={s.fx || ''} onChange={(e) => setP(s, 'fx', e.target.value || null)}>
-                    <option value="">auto</option><option value="zoom">zoom</option><option value="shake">shake</option><option value="flash">flash</option>
-                  </select></>}
-                <label className="bg-violet-600 text-white text-sm rounded-lg px-3 py-1.5 cursor-pointer">Pilih
-                  <input className="hidden" type="file" accept="image/*,video/*" onChange={(e) => setMedia(s, e.target.files[0])} /></label>
-                {adv && !S.locked && <button className={btn2 + ' !px-2 !py-1 text-sm'} onClick={() => removeSlot(i)}>Hapus</button>}
-              </div>
-            ))}
-            {adv && !S.locked && <button className={btn2} disabled={S.slots.length >= 20} onClick={() => { S.slots.push(newSlot()); setCount(S.slots.length); plan(); redraw(); }}>+ Tambah Slot</button>}
+            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+              {S.slots.map((s, i) => (
+                <label key={i} className="relative block rounded-xl overflow-hidden border-2 border-dashed border-zinc-300 dark:border-zinc-700 cursor-pointer bg-zinc-100 dark:bg-zinc-950" style={{ aspectRatio: S.ratio === '1:1' ? '1/1' : '9/16' }}>
+                  {s.url && (s.type === 'v' ? <video src={s.url} muted playsInline preload="metadata" className="absolute inset-0 w-full h-full object-cover" /> : <img src={s.url} alt="" className="absolute inset-0 w-full h-full object-cover" />)}
+                  <span className="absolute top-1 left-1 text-xs font-bold bg-black/60 text-white rounded px-1.5">{i + 1}</span>
+                  <span className="absolute bottom-1 right-1 text-xs bg-black/60 text-white rounded px-1.5">{dur(i)} dtk</span>
+                  {!s.url && <span className="absolute inset-0 flex items-center justify-center text-2xl text-zinc-400">＋</span>}
+                  <input className="hidden" type="file" accept="image/*,video/*" onChange={(e) => setMedia(s, e.target.files[0])} />
+                </label>
+              ))}
+            </div>
           </div>
 
           {adv && (
             <div className={card}>
               <H2>Mode Lanjutan</H2>
               <div className="grid grid-cols-2 gap-2">
-                <label className="text-sm">BPM<input className={inp} type="number" min={60} max={220} value={S.bpm} onChange={(e) => setP(S, 'bpm', Math.max(60, +e.target.value || 128))} /></label>
-                <label className="text-sm">Efek dasar
-                  <select className={inp} value={S.fx} onChange={(e) => setP(S, 'fx', e.target.value)}>
-                    <option value="mix">Mix (otomatis)</option><option value="zoom">Zoom</option><option value="shake">Shake</option><option value="flash">Flash</option>
+                <label className="text-sm">Gaya efek
+                  <select className={inp} value={S.style} onChange={(e) => setP(S, 'style', e.target.value)}>
+                    <option value="auto">Otomatis (variasi)</option><option value="am">Alight Motion</option><option value="capcut">CapCut</option><option value="mix">Campuran</option>
                   </select></label>
+                <label className="text-sm">BPM<input className={inp} type="number" min={60} max={220} value={S.bpm} onChange={(e) => setP(S, 'bpm', Math.max(60, +e.target.value || 128))} /></label>
                 <label className="text-sm">Rasio
                   <select className={inp} value={S.ratio} onChange={(e) => setP(S, 'ratio', e.target.value)}><option value="9:16">9:16</option><option value="1:1">1:1</option></select></label>
-                <label className="text-sm">Intensitas<input className="w-full mt-3" type="range" min={0} max={2} step={0.1} value={S.int} onChange={(e) => setP(S, 'int', +e.target.value)} /></label>
+                <label className="text-sm">Intensitas<input className="w-full mt-3" type="range" min={0} max={1.2} step={0.1} value={S.int} onChange={(e) => setP(S, 'int', +e.target.value)} /></label>
               </div>
-              <h3 className="text-xs uppercase tracking-wider text-zinc-500 mt-4 mb-2">Teks ({S.texts.length})</h3>
+              {S.texts.length > 0 && <h3 className="text-xs uppercase tracking-wider text-zinc-500 mt-4 mb-2">Teks dari preset</h3>}
               {S.texts.map((x, i) => (
-                <div key={i} className="border border-zinc-200 dark:border-zinc-800 rounded-xl p-2 mb-2 grid gap-2">
+                <div key={i} className="flex gap-2 mb-2">
                   <input className={inp} value={x.t} onChange={(e) => setP(x, 't', e.target.value)} />
-                  <div className="flex gap-2">
-                    <select className={inp} value={x.font} onChange={(e) => setP(x, 'font', e.target.value)}>{FONTS.map((f) => <option key={f}>{f}</option>)}</select>
-                    <input className="h-10 w-14 rounded-lg" type="color" value={x.color} onChange={(e) => setP(x, 'color', e.target.value)} />
-                    <input className={inp + ' !w-20'} type="number" min={16} max={200} value={x.size} onChange={(e) => setP(x, 'size', +e.target.value)} />
-                  </div>
-                  <div className="flex gap-2 items-center text-sm">
-                    X<input className="flex-1" type="range" min={0} max={100} value={x.x} onChange={(e) => setP(x, 'x', +e.target.value)} />
-                    Y<input className="flex-1" type="range" min={0} max={100} value={x.y} onChange={(e) => setP(x, 'y', +e.target.value)} />
-                    <button className={btn2 + ' !px-2 !py-1'} onClick={() => { S.texts.splice(i, 1); redraw(); }}>✕</button>
-                  </div>
+                  <input className="h-10 w-12 rounded-lg" type="color" value={x.color} onChange={(e) => setP(x, 'color', e.target.value)} />
                 </div>
               ))}
-              <button className={btn2} onClick={() => { S.texts.push(newText()); redraw(); }}>+ Tambah Teks</button>
             </div>
           )}
         </div>
