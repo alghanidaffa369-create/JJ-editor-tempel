@@ -5,10 +5,11 @@ import { renderFrameWithEffects, autoPreset, evalKf } from './effectsEngine.js';
 
 /* ================= State ================= */
 const S = { bpm: 128, slots: [], texts: [], audio: null, an: null, hits: null, cuts: [], total: 0, int: 1, style: 'auto', ratio: '9:16', locked: false };
-const R = { playing: false, t0: 0, raf: 0, rec: null, last: -1, acx: null, dest: null, src: null, chunks: [], mime: '', cv: null, pg: null, ui: {} };
+const R = { playing: false, t0: 0, raf: 0, rec: null, last: -1, acx: null, dest: null, src: null, chunks: [], mime: '', cv: null, pg: null, ui: {}, err: false };
 const newSlot = (dur = 2) => ({ dur, sec: null, kf: null, url: null, type: null, el: null, name: '' });
 const newText = (t = 'TEKS', y = 50) => ({ t, font: 'Impact', color: '#ffffff', size: 64, x: 50, y, span: null, kf: null });
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const tmo = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('waktu habis')), ms))]);
 const sizeOf = (ratio, h) => { const W = h === 1080 ? 1080 : 720; return [W, ratio === '1:1' ? W : Math.round(W * 16 / 9)]; };
 function applySize(h = 720) { const [W, H] = sizeOf(S.ratio, h); R.cv.width = W; R.cv.height = H; }
 
@@ -19,7 +20,7 @@ async function analyze(arrayBuf) {
   const sr = 22050, dur = Math.min(ab.duration, 60);
   const off = new OfflineAudioContext(1, Math.ceil(dur * sr), sr);
   const src = off.createBufferSource(); src.buffer = ab;
-  const lp = off.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 150; // fokus bass/kick
+  const lp = off.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 150;
   src.connect(lp); lp.connect(off.destination); src.start(0, 0, dur);
   const d = (await off.startRendering()).getChannelData(0);
   const hop = 512, win = 1024, n = Math.floor((d.length - win) / hop);
@@ -57,7 +58,7 @@ function plan() {
   const cuts = [0]; let acc = 0;
   for (let i = 0; i < n - 1; i++) {
     acc += w[i]; let t = acc / ws * total;
-    if (S.an && S.an.onsets.length) { // potongan menempel ke hentakan bass terdekat
+    if (S.an && S.an.onsets.length) {
       let best = null, bd = 1e9;
       for (const x of S.an.onsets) { const dd = Math.abs(x - t); if (dd < bd) { bd = dd; best = x; } }
       if (best != null && bd < Math.max(0.15, 0.4 * w[i])) t = best;
@@ -75,14 +76,18 @@ function hitInfo(t) {
 }
 
 /* ================= Parser Alight Motion (+ keyframe) ================= */
-function detect(v) {
-  v = v.trim();
-  if (/^<|^[\[{]/.test(v)) return 'raw';
-  if (/tiktok\.com/i.test(v)) return 'tiktok';
-  if (/capcut/i.test(v)) return 'capcut';
-  if (/alight/i.test(v)) return 'alight';
-  if (/^https?:\/\//i.test(v)) return 'link';
-  return 'unknown';
+function pickUrl(s) {
+  s = String(s || '');
+  let m = s.match(/https?:\/\/[^\s"'<>]+/i);
+  if (m) return m[0].replace(/[)\].,;!]+$/, '');
+  m = s.match(/(?:[\w-]+\.)*(?:tiktok\.com|alight\.link|alightcreative\.com|alightmotion\.com|capcut\.com)\/?[^\s"'<>]*/i);
+  return m ? 'https://' + m[0].replace(/[)\].,;!]+$/, '') : null;
+}
+function kindOf(link) {
+  if (/tiktok\.com/i.test(link)) return 'tiktok';
+  if (/capcut/i.test(link)) return 'capcut';
+  if (/alight/i.test(link)) return 'alight';
+  return 'other';
 }
 function walk(o, f) { f(o); if (o && typeof o === 'object') for (const x in o) walk(o[x], f); }
 const SRC = ['src', 'uri', 'url', 'path', 'file', 'source', 'href', 'mediaid', 'resource'];
@@ -119,7 +124,7 @@ function tracksOf(root, t0, len, unit) {
 }
 function parseAM(raw) {
   const r = { media: [], texts: [], bpm: null };
-  raw = raw.trim();
+  raw = raw.replace(/^\uFEFF/, '').trim();
   if (/^[\[{]/.test(raw)) {
     walk(JSON.parse(raw), (v) => {
       if (!v || typeof v !== 'object' || Array.isArray(v)) return;
@@ -163,6 +168,7 @@ function parseAM(raw) {
   if (r.media.length > 1 && r.media.every((m) => m.has)) r.media.sort((a, b) => a.t0 - b.t0);
   return r;
 }
+/* Baca file lokal sepenuhnya di browser (tanpa server) */
 async function extractProject(file) {
   const buf = await file.arrayBuffer(), u = new Uint8Array(buf);
   if (u[0] === 0x50 && u[1] === 0x4b) {
@@ -172,7 +178,9 @@ async function extractProject(file) {
     if (!pick) throw new Error('arsip tidak berisi file proyek');
     return z.file(pick).async('string');
   }
-  return new TextDecoder().decode(u);
+  const text = new TextDecoder().decode(u);
+  if (!/^\s*[\uFEFF]?\s*[<{]/.test(text)) throw new Error('isi file bukan XML/JSON');
+  return text;
 }
 function build(items, texts, bpm, locked) {
   S.slots = items.map((m) => Object.assign(newSlot(m.dur || 2), { sec: m.sec ?? null, kf: m.kf || null }));
@@ -181,7 +189,14 @@ function build(items, texts, bpm, locked) {
   S.locked = locked; plan();
 }
 
-/* ================= Render (memakai effectsEngine) ================= */
+/* ================= Render ================= */
+function cover(cx, el, w, h, W, H) { const r = Math.max(W / w, H / h), dw = w * r, dh = h * r; cx.drawImage(el, (W - dw) / 2, (H - dh) / 2, dw, dh); }
+function simpleDraw(cx, s, W, H) { // cadangan jika mesin efek error
+  cx.setTransform(1, 0, 0, 1, 0, 0); cx.globalAlpha = 1; cx.globalCompositeOperation = 'source-over'; cx.fillStyle = '#000'; cx.fillRect(0, 0, W, H);
+  if (!s.el) return;
+  const w = s.type === 'v' ? s.el.videoWidth : s.el.naturalWidth, h = s.type === 'v' ? s.el.videoHeight : s.el.naturalHeight;
+  if (w && h) cover(cx, s.el, w, h, W, H);
+}
 function frame(t) {
   const cv = R.cv; if (!cv) return;
   const cx = cv.getContext('2d'), W = cv.width, H = cv.height, n = S.slots.length;
@@ -199,8 +214,13 @@ function frame(t) {
     return { t: x.t, font: x.font, color: x.color, size: x.size, x: x.x, y: x.y, alpha: evalKf(x.kf && x.kf.alpha, uu, 1), scale: evalKf(x.kf && x.kf.scale, uu, 1), rot: evalKf(x.kf && x.kf.rotation, uu, 0) };
   });
   const p = idx > 0 ? S.slots[idx - 1] : null;
-  renderFrameWithEffects(cx, s.el ? { el: s.el, type: s.type } : null, u, beat, S.style === 'auto' ? autoPreset(idx) : S.style, texts,
-    { lt, idx, prev: p ? (p.el ? { el: p.el, type: p.type } : null) : null, hasPrev: !!p, kf: s.kf, strong: hi >= 0 && hi % 4 === 0 });
+  try {
+    renderFrameWithEffects(cx, s.el ? { el: s.el, type: s.type } : null, u, beat, S.style === 'auto' ? autoPreset(idx) : S.style, texts,
+      { lt, idx, prev: p && p.el ? { el: p.el, type: p.type } : null, kf: s.kf, strong: hi >= 0 && hi % 4 === 0 });
+  } catch (e) {
+    if (!R.err) { R.err = true; R.ui.setEm && R.ui.setEm('Mesin efek bermasalah (' + e.message + '); memakai tampilan sederhana.'); }
+    simpleDraw(cx, s, W, H);
+  }
   R.last = idx;
   if (R.pg) R.pg.style.width = clamp(t / S.total) * 100 + '%';
 }
@@ -265,6 +285,28 @@ function finishRec() {
   r.stop();
 }
 
+/* ================= Pengambilan link (server + cadangan browser) ================= */
+/* null = server tidak tersedia / balasan bukan JSON (mis. `npm run dev`) */
+async function callApi(link) {
+  const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 20000);
+  try {
+    const r = await fetch('/api/fetch-preset?url=' + encodeURIComponent(link), { signal: ctl.signal });
+    if (!(r.headers.get('content-type') || '').includes('json')) return null;
+    return await r.json();
+  } catch (e) { return null; } finally { clearTimeout(to); }
+}
+async function tikwmBrowser(link) { // cadangan: langsung dari browser
+  for (let i = 0; i < 2; i++) {
+    const j = await (await fetch('https://www.tikwm.com/api/?url=' + encodeURIComponent(link))).json();
+    if (j && j.code === 0 && j.data) {
+      const ab = (p) => (!p ? '' : p.startsWith('/') ? 'https://www.tikwm.com' + p : p);
+      return { audioUrl: ab(j.data.music || (j.data.music_info && j.data.music_info.play)), videoUrl: ab(j.data.play), title: j.data.title || '' };
+    }
+    await new Promise((r) => setTimeout(r, 1300));
+  }
+  throw new Error('layanan TikTok tidak merespons');
+}
+
 /* ================= UI ================= */
 const card = 'rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 mb-3';
 const inp = 'w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-2 py-2';
@@ -288,7 +330,7 @@ export default function App() {
 
   useEffect(() => { R.cv = cvRef.current; R.pg = pgRef.current; R.ui = { setPlaying, setEm }; applySize(720); frame(0); return () => stopPlay(); }, []);
 
-  const redraw = () => { applySize(720); frame(0); up(); };
+  const redraw = () => { try { applySize(720); frame(0); } catch (e) {} up(); };
   const setP = (o, k, v) => { o[k] = v; plan(); redraw(); };
   const setAudioSrc = (src) => { if (S.audio) S.audio.pause(); const a = new Audio(src); a.preload = 'auto'; S.audio = a; R.src = null; };
   const beatSync = async (ab, label) => {
@@ -308,51 +350,61 @@ export default function App() {
     setMsg(`Template "${t.title}": ${t.slots.length} foto (terkunci), tanpa teks, rasio ${t.ratio}. Tinggal pilih foto.${S.an ? '' : ' Tambahkan lagu agar durasi & efek mengikuti ketukan.'}`);
     redraw();
   };
-  const fail = (why) => { setMsg(`${why}\nTidak masalah: pilih template dari katalog, atau tentukan jumlah foto lalu pakai musik dari link TikTok atau file MP3.`); setPicker(true); up(); };
+  /* Auto-fallback: editor selalu terbuka, tidak pernah macet */
+  const autoFallback = (why, protectedLink = true) => {
+    build(Array.from({ length: 6 }, () => ({ dur: 2 })), [], null, false); S.style = 'auto';
+    setCount(6); setPicker(true); setRefUrl('');
+    setMsg(`${why}\n${protectedLink ? 'Link tertutup proteksi server, otomatis beralih ke mode Auto-Beat JJ.' : 'Otomatis beralih ke mode Auto-Beat JJ.'} Editor dibuka dengan 6 slot foto (ubah jumlahnya di bawah). Pilih lagu dan foto: durasi & efek mengikuti ketukan.`);
+    redraw();
+  };
 
   function applyAM(raw, from) {
-    try {
-      const p = parseAM(raw);
-      build(p.media.map((m) => ({ dur: 2, sec: m.sec, kf: m.kf })), p.texts, p.bpm, p.media.length > 0);
-      setCount(p.media.length || 6); setPicker(!p.media.length); setRefUrl('');
-      const nk = S.slots.filter((s) => s.kf).length, ts = S.slots.filter((s) => s.sec).length;
-      setMsg(p.media.length
-        ? `Dibaca dari ${from}: ${p.media.length} foto/video (terkunci), ${p.texts.length ? p.texts.length + ' teks' : 'tanpa teks'}, durasi dibaca pada ${ts} klip, keyframe pada ${nk} klip.${nk ? '' : ' Keyframe tidak terbaca, jadi racikan efek otomatis dipakai.'}`
-        : `Dibaca dari ${from}: tidak ada layer media dengan sumber asli. Tentukan sendiri jumlah foto di bawah.`);
-      redraw();
-    } catch (e) { fail(`Preset tidak bisa dibaca (${e.message}).`); }
+    let p;
+    try { p = parseAM(raw); } catch (e) { return autoFallback(`Preset tidak bisa dibaca (${e.message}).`, false); }
+    if (!p.media.length) return autoFallback(`Dibaca dari ${from}, tetapi tidak ada layer foto/video dengan sumber asli.`, false);
+    build(p.media.map((m) => ({ dur: 2, sec: m.sec, kf: m.kf })), p.texts, p.bpm, true);
+    setCount(p.media.length); setPicker(false); setRefUrl('');
+    const nk = S.slots.filter((s) => s.kf).length, ts = S.slots.filter((s) => s.sec).length;
+    setMsg(`Dibaca dari ${from}: ${p.media.length} foto/video (terkunci), ${p.texts.length ? p.texts.length + ' teks' : 'tanpa teks'}, durasi dibaca pada ${ts} klip, keyframe pada ${nk} klip.${nk ? '' : ' Keyframe tidak terbaca, jadi racikan efek otomatis dipakai.'}`);
+    redraw();
   }
-  async function loadLink(link) {
-    const r = await fetch('/api/fetch-preset?url=' + encodeURIComponent(link));
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.message || j.error || 'server error ' + r.status);
-    return j;
+  async function loadAudio(url, serverOk) {
+    let blob = null;
+    if (serverOk) { try { const b = await tmo(fetch('/api/fetch-preset?proxy=' + encodeURIComponent(url)).then((r) => r.blob()), 25000); if (b.size && !b.type.includes('json')) blob = b; } catch (e) {} }
+    if (!blob) { try { const b = await tmo(fetch(url).then((r) => r.blob()), 25000); if (b.size && !b.type.includes('json') && !b.type.includes('html')) blob = b; } catch (e) {} }
+    if (blob) { setAudioSrc(URL.createObjectURL(blob)); redraw(); await beatSync(await blob.arrayBuffer(), 'musik TikTok'); }
+    else { setAudioSrc(url); S.an = null; plan(); redraw(); setMsg((m) => `${m}\nMusik dimuat untuk preview, tetapi tidak bisa dianalisis/direkam. Unggah MP3 manual untuk auto-beat.`); }
+  }
+  async function applyTikTok(d, serverOk) {
+    build([], [], null, false); setCount(6); setRefUrl(d.videoUrl || ''); setPicker(true); redraw();
+    setMsg(`TikTok terbaca${d.title ? ': "' + d.title.slice(0, 60) + '"' : ''}. Link ini hanya berisi satu video jadi, bukan proyek berlapis: pilih jumlah foto, atau langsung pilih banyak foto dari galeri.`);
+    if (d.audioUrl) await loadAudio(d.audioUrl, serverOk); else setMsg((m) => `${m}\nMusik tidak tersedia; pilih lagu dari perangkat.`);
   }
   async function load() {
-    const v = text.trim(); if (!v) { setMsg('Tempel link atau preset dulu.'); return; }
-    const k = detect(v);
-    if (k === 'raw') return applyAM(v, 'teks yang ditempel');
-    if (k === 'unknown') return fail('Format tidak dikenali.');
+    const raw = text.trim(); if (!raw) { setMsg('Tempel link atau preset dulu.'); return; }
+    if (/^\s*[<{]/.test(raw)) { applyAM(raw, 'teks yang ditempel'); return; } // XML/JSON tempelan: lokal, tanpa server
+    const link = pickUrl(raw); if (!link) return autoFallback('Format tidak dikenali.', false);
+    const kind = kindOf(link);
     setBusy(true); setMsg('Memproses link…');
     try {
-      const j = await loadLink(v);
-      if (j.kind === 'alight') applyAM(j.text, 'link Alight Motion');
-      else if (j.kind === 'tiktok') {
-        build([], [], null, false); setCount(6); setRefUrl(j.video || ''); setPicker(true);
-        setMsg(`TikTok terbaca${j.title ? ': "' + j.title.slice(0, 60) + '"' : ''}. Link ini hanya berisi satu video jadi, bukan proyek berlapis: pilih jumlah foto, atau langsung pilih banyak foto dari galeri.`);
-        if (j.music) {
-          try {
-            const b = await (await fetch('/api/fetch-preset?proxy=' + encodeURIComponent(j.music))).blob();
-            if (!b.size || b.type.includes('json')) throw new Error('proxy');
-            setAudioSrc(URL.createObjectURL(b)); redraw(); await beatSync(await b.arrayBuffer(), 'musik TikTok');
-          } catch (e) { setAudioSrc(j.music); S.an = null; setMsg((m) => `${m}\nMusik dimuat untuk preview, tetapi tidak bisa dianalisis/direkam. Unggah MP3 manual untuk auto-beat.`); }
-        } else setMsg((m) => `${m}\nMusik tidak tersedia; pilih lagu dari perangkat.`);
-        redraw();
-      } else fail('Respons server tidak dikenali.');
-    } catch (e) { fail(`Link tidak bisa dibaca otomatis: ${e.message}`); }
-    setBusy(false);
+      if (kind === 'capcut') { autoFallback('Link CapCut tidak menyediakan file proyek.'); return; }
+      if (kind === 'other') { autoFallback('Link ini tidak didukung.', false); return; }
+      const j = await callApi(link);
+      if (kind === 'tiktok') {
+        let d = j && j.ok && j.type === 'tiktok' ? j : null;
+        if (!d) { // cadangan langsung dari browser
+          try { d = await tmo(tikwmBrowser(link), 20000); } catch (e) { autoFallback(`TikTok gagal dibaca (${e.message}).`, false); return; }
+        }
+        await applyTikTok(d, !!j);
+      } else if (j && j.ok && j.type === 'am') applyAM(j.xmlText, 'link Alight Motion');
+      else autoFallback(j ? 'Preset Alight Motion tidak bisa diunduh otomatis.' : 'Server tidak dapat dihubungi.');
+    } catch (e) { autoFallback(`Terjadi kesalahan (${e.message}).`, false); }
+    finally { setBusy(false); }
   }
-  const onFile = async (f) => { if (!f) return; try { applyAM(await extractProject(f), `file ${f.name}`); } catch (e) { fail(`File tidak bisa dibaca (${e.message}).`); } };
+  const onFile = async (f) => {
+    if (!f) return;
+    try { applyAM(await extractProject(f), `file ${f.name}`); } catch (e) { autoFallback(`File tidak bisa dibaca (${e.message}).`, false); }
+  };
   const onMusic = async (f) => { if (!f) return; setAudioSrc(URL.createObjectURL(f)); setMsg(`Musik: ${f.name}`); up(); await beatSync(await f.arrayBuffer(), f.name); };
   const setMedia = (s, f) => {
     if (!f) return;
@@ -393,7 +445,7 @@ export default function App() {
             </button>
           ))}
         </div>
-        <textarea className={inp + ' mt-3'} rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder="Link alight.link / TikTok, atau isi XML preset Alight Motion…" />
+        <textarea className={inp + ' mt-3'} rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder="Link alight.link / TikTok / CapCut, atau isi XML preset Alight Motion…" />
         <div className="flex flex-wrap gap-2 mt-2">
           <button className={btn + ' flex-1'} disabled={busy} onClick={load}>{busy ? 'Memproses…' : 'Proses / Muat'}</button>
           <label className={btn2 + ' cursor-pointer'}>Upload .XML / .alightmotion
