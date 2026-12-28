@@ -1,5 +1,7 @@
 const UA = 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36';
+const AM_UA = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36';
 const MAX = 8 * 1024 * 1024;
+const REQ_TIMEOUT = 6000; // tiap permintaan dibatasi agar fungsi tidak menggantung
 
 /* ---------- util ---------- */
 const isBad = (h) => /^(localhost|0\.0\.0\.0)$/.test(h) || /^\d+\.\d+\.\d+\.\d+$/.test(h) || h.includes(':') || /\.(internal|local)$/.test(h);
@@ -17,12 +19,12 @@ function pickUrl(s) {
   return m ? 'https://' + m[0].replace(/[)\].,;!]+$/, '') : null;
 }
 
-async function follow(u, max = 6) {
+async function follow(u, max = 6, ua = UA) {
   let cur = u;
   for (let i = 0; i < max; i++) {
     const x = okUrl(cur);
     if (!x) throw new Error('URL tidak diizinkan');
-    const r = await fetch(x, { redirect: 'manual', headers: { 'user-agent': UA, accept: '*/*' } });
+    const r = await fetch(x, { redirect: 'manual', headers: { 'user-agent': ua, accept: '*/*' }, signal: AbortSignal.timeout(REQ_TIMEOUT) });
     const loc = r.headers.get('location');
     if (r.status >= 300 && r.status < 400 && loc) { cur = new URL(loc, x).toString(); continue; }
     return { r, url: cur };
@@ -39,7 +41,7 @@ async function readBuf(r, limit) {
 async function handleTikTok(u) {
   for (let i = 0; i < 2; i++) {
     try {
-      const r = await fetch('https://www.tikwm.com/api/?url=' + encodeURIComponent(u.toString()), { headers: { 'user-agent': UA } });
+      const r = await fetch('https://www.tikwm.com/api/?url=' + encodeURIComponent(u.toString()), { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(REQ_TIMEOUT) });
       const j = await r.json();
       if (j && j.code === 0 && j.data) {
         const abs = (p) => (!p ? '' : p.startsWith('/') ? 'https://www.tikwm.com' + p : p);
@@ -52,6 +54,15 @@ async function handleTikTok(u) {
 }
 
 /* ---------- Alight Motion ---------- */
+const RE_SHARE = /alightcreative\.com\/am\/share\/u\/([^/?#\s"'<>]+)\/p\/([^/?#\s"'<>]+)/i;
+const BAD_EXT = /\.(?:jpe?g|png|webp|gif|svg|mp4|mov|webm|mp3|m4a|aac|wav|css|js|woff2?|ico)(?:\?|$)/i;
+
+/* Cari URL file proyek (.alightmotion/.xml, storage.googleapis.com, firebasestorage.googleapis.com) */
+function findUrls(text) {
+  const t = String(text).replace(/\\u0026/g, '&').replace(/\\\//g, '/').replace(/&amp;/g, '&');
+  const re = /https?:\/\/(?:firebasestorage\.googleapis\.com|storage\.googleapis\.com)[^\s"'<>\\)]+|https?:\/\/[^\s"'<>\\)]+?\.(?:alightmotion|xml)(?:\?[^\s"'<>\\)]*)?/gi;
+  return [...new Set(t.match(re) || [])].filter((x) => !BAD_EXT.test(x)).slice(0, 6);
+}
 async function toText(buf) {
   let text = null;
   if (isZip(buf)) {
@@ -67,24 +78,65 @@ async function toText(buf) {
   text = text.replace(/^\uFEFF/, '');
   return /^\s*[<{]/.test(text) && text.length <= 4_000_000 ? text : null;
 }
-async function handleAlight(u) {
+const isHtmlBuf = (buf, ct) => !isZip(buf) && (/text\/html/.test(ct) || /^\s*<(!doctype|html)/i.test(buf.toString('utf8', 0, 200)));
+const amOk = (xmlText) => ({ ok: true, type: 'am', xmlText });
+
+async function tryDownload(url, diag) {
   try {
-    const { r } = await follow(u.toString());
-    const buf = await readBuf(r, MAX);
-    const ct = r.headers.get('content-type') || '';
-    const html = !isZip(buf) && (/text\/html/.test(ct) || /^\s*<(!doctype|html)/i.test(buf.toString('utf8', 0, 200)));
-    const cands = [];
-    if (!html) cands.push(buf);
-    else {
-      const page = buf.toString('utf8').replace(/\\u0026/g, '&').replace(/\\\//g, '/').replace(/&amp;/g, '&');
-      const re = /https?:\/\/[^\s"'<>\\]+?\.(?:alightmotion|xml)(?:\?[^\s"'<>\\]*)?|https?:\/\/firebasestorage\.googleapis\.com[^\s"'<>\\]+/gi;
-      for (const x of [...new Set(page.match(re) || [])].slice(0, 4)) {
-        try { const d = await follow(x); cands.push(await readBuf(d.r, MAX)); } catch (e) { /* lewati */ }
+    const d = await follow(url, 5, AM_UA);
+    if (d.r.status >= 400) { diag.push('file:' + d.r.status); return null; }
+    const xml = await toText(await readBuf(d.r, MAX));
+    if (!xml) diag.push('file:bukan_proyek');
+    return xml;
+  } catch (e) { diag.push('file:err'); return null; }
+}
+
+async function handleAlight(u) {
+  const diag = [], t0 = Date.now(), left = () => Date.now() - t0 < 8000;
+  try {
+    /* 1) Ikuti redirect (alight.link -> alightcreative.com/am/share/...) dan ambil halaman HTML */
+    let finalUrl = u.toString(), pageText = '';
+    try {
+      const f = await follow(u.toString(), 6, AM_UA);
+      finalUrl = f.url; diag.push('page:' + f.r.status);
+      if (f.r.status < 400) {
+        const buf = await readBuf(f.r, MAX);
+        if (!isHtmlBuf(buf, f.r.headers.get('content-type') || '')) { const xml = await toText(buf); if (xml) return amOk(xml); } // link langsung ke file
+        else pageText = buf.toString('utf8');
       }
+    } catch (e) { diag.push('page:err'); }
+
+    /* 2) Ekstrak userId & projectId, lalu coba API getSharedProject */
+    const m = finalUrl.match(RE_SHARE) || u.toString().match(RE_SHARE) || pageText.match(RE_SHARE);
+    const cands = [];
+    if (m && left()) {
+      const userId = decodeURIComponent(m[1]), projectId = decodeURIComponent(m[2]);
+      const api = `https://us-central1-alight-creative.cloudfunctions.net/getSharedProject?userId=${encodeURIComponent(userId)}&projectId=${encodeURIComponent(projectId)}`;
+      try {
+        const d = await follow(api, 3, AM_UA); diag.push('api:' + d.r.status);
+        if (d.r.status < 400) {
+          const buf = await readBuf(d.r, MAX);
+          if (isZip(buf)) { const xml = await toText(buf); if (xml) return amOk(xml); }
+          const txt = buf.toString('utf8').replace(/^\uFEFF/, '');
+          if (/^\s*</.test(txt) && txt.length <= 4_000_000) return amOk(txt);   // balasan berupa XML proyek
+          const urls = findUrls(txt); cands.push(...urls);                       // balasan JSON berisi URL file
+          if (!urls.length && /intime|outtime/i.test(txt) && /^\s*[{[]/.test(txt) && txt.length <= 4_000_000) return amOk(txt); // JSON itu sendiri proyek
+        }
+      } catch (e) { diag.push('api:err'); }
+    } else if (!m) diag.push('id:tidak_ditemukan');
+
+    /* 3) Cari URL storage di HTML halaman */
+    cands.push(...findUrls(pageText));
+
+    /* 4) Unduh kandidat, ekstrak dengan JSZip bila ZIP */
+    for (const url of [...new Set(cands)].slice(0, 6)) {
+      if (!left()) { diag.push('waktu_habis'); break; }
+      const xml = await tryDownload(url, diag);
+      if (xml) return amOk(xml);
     }
-    for (const c of cands) { const xml = await toText(c); if (xml) return { ok: true, type: 'am', xmlText: xml }; }
-  } catch (e) { /* jatuh ke fallback */ }
-  return { ok: false, fallback: true, reason: 'am_protected' };
+  } catch (e) { diag.push('error'); }
+  /* diblokir server Alight Creative (403/AppCheck) atau file tidak ditemukan */
+  return { ok: false, fallback: true, reason: 'am_protected', detail: diag.join(',') };
 }
 
 /* ---------- Handler ---------- */
