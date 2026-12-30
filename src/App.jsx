@@ -267,7 +267,7 @@ function stopPlay() {
   S.slots.forEach((o) => o.type === 'v' && o.el && o.el.pause()); R.ui.setPlaying && R.ui.setPlaying(false);
 }
 
-/* ================= Export MP4 ================= */
+/* ================= Ekspor MP4 ================= */
 function download(blob, ext) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'jj-video.' + ext; document.body.append(a); a.click(); a.remove(); }
 async function toMp4(blob) {
   const { FFmpeg } = await import('@ffmpeg/ffmpeg');
@@ -316,13 +316,18 @@ async function callApi(link) {
   const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 20000);
   try {
     const r = await fetch('/api/fetch-preset?url=' + encodeURIComponent(link), { signal: ctl.signal });
-    if (!(r.headers.get('content-type') || '').includes('json')) return null;
-    return await r.json();
-  } catch (e) { return null; } finally { clearTimeout(to); }
+    const ct = r.headers.get('content-type') || '', raw = await r.text();
+    let json = null; try { json = JSON.parse(raw); } catch (e) {}
+    return { status: r.status, ct, json, raw: raw.slice(0, 300), err: null };
+  } catch (e) { return { status: 0, ct: '', json: null, raw: '', err: e.name === 'AbortError' ? 'waktu habis' : e.message }; }
+  finally { clearTimeout(to); }
 }
+const serverWhy = (r) => (!r.json
+  ? `tidak ada balasan JSON (status ${r.status || '-'}${r.err ? ', ' + r.err : ''}). Cek apakah folder api/ ikut ter-deploy di Vercel.`
+  : r.json.ok ? 'ok' : `${r.json.reason || 'gagal'}${r.json.detail ? ' (' + r.json.detail + ')' : ''}`);
 async function tikwmBrowser(link) {
   for (let i = 0; i < 2; i++) {
-    const j = await (await fetch('https://www.tikwm.com/api/?url=' + encodeURIComponent(link))).json();
+    const j = await (await fetch('https://www.tikwm.com/api/?url=' + encodeURIComponent(link) + '&hd=1')).json();
     if (j && j.code === 0 && j.data) {
       const ab = (p) => (!p ? '' : p.startsWith('/') ? 'https://www.tikwm.com' + p : p);
       return { audioUrl: ab(j.data.music || (j.data.music_info && j.data.music_info.play)), videoUrl: ab(j.data.play), title: j.data.title || '' };
@@ -332,45 +337,48 @@ async function tikwmBrowser(link) {
   throw new Error('layanan TikTok tidak merespons');
 }
 
-/* ================= UI ================= */
-const ACC = 'bg-[#C8F904] text-black hover:brightness-95';
-const lime = 'text-[#C8F904]';
-const panel = 'rounded-2xl border border-white/10 bg-[#141417] p-3';
-const inp = 'w-full rounded-xl border border-white/10 bg-[#0B0B0D] px-3 py-2.5 text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-[#C8F904]/60';
-const btnA = `rounded-xl ${ACC} font-bold px-5 py-2.5 disabled:opacity-50`;
-const btnB = 'rounded-xl bg-white/10 hover:bg-white/15 text-zinc-100 font-semibold px-4 py-2.5';
+/* ================= Tema PSS Sleman (Super Elja) ================= */
+const FONT_UI = "'Space Grotesk','Inter',system-ui,sans-serif";
+const FONT_HEAD = "'Plus Jakarta Sans','Space Grotesk',system-ui,sans-serif";
+const panel = 'rounded-2xl border border-[#14532D] bg-[#0D2418] p-3';
+const inp = 'w-full rounded-xl border border-[#14532D] bg-[#06120B] px-3 py-2.5 text-white placeholder:text-emerald-200/40 outline-none focus:border-[#10B981]';
+const btnA = 'rounded-xl bg-[#008744] hover:bg-[#10B981] text-white font-bold px-5 py-2.5 disabled:opacity-50 transition-colors';
+const btnO = 'rounded-xl border-2 border-[#008744] text-emerald-50 hover:bg-[#008744]/25 font-bold px-4 py-2.5 transition-colors text-center';
+const btnB = 'rounded-xl border border-[#14532D] bg-[#0D2418] hover:border-[#10B981] text-emerald-50 font-semibold px-4 py-2.5 transition-colors';
+const gold = 'text-[#FACC15]';
 const NAV = ['Semua', 'Alight Motion', 'CapCut'];
-const HERO = {
-  'Semua': { a: 'Pake ', b: 'template viral', c: 'dengan fotomu sendiri', label: 'Bikin template dari link', ph: 'Tempel link video atau template…', head: 'Pakai template viral yang sudah ada' },
-  'Alight Motion': { a: 'Preset ', b: 'Alight Motion', c: '', label: 'Bikin dari link Alight Motion', ph: 'Tempel link preset AM atau video…', head: 'Pakai preset Alight Motion yang sudah ada' },
-  'CapCut': { a: 'Template ', b: 'CapCut', c: '', label: 'Bikin dari link CapCut', ph: 'Tempel link template CapCut atau video…', head: 'Pakai template CapCut yang sudah ada' },
-};
+const HEAD = { 'Semua': 'Pilih preset JJ viral', 'Alight Motion': 'Preset gaya Alight Motion', 'CapCut': 'Template gaya CapCut' };
 const FOTO = ['∞', '1', '2', '3', '4', '5', '5+'];
 const FAQ = [
   ['Perlu instal CapCut atau Alight Motion?', 'Tidak. Semua diproses di browser, tanpa instal aplikasi tambahan.'],
   ['Link apa saja yang bisa dipakai?', 'Link video TikTok (musik dan video referensi diambil otomatis), link share Alight Motion bila file proyeknya terbuka, serta file .xml/.alightmotion yang kamu import. Link CapCut bersifat tertutup, jadi otomatis beralih ke mode Auto-Beat JJ.'],
   ['Perlu login?', 'Tidak perlu login dan tidak ada batas ekspor.'],
-  ['Ada biaya atau paket Plus?', 'Tidak ada. Semua fitur gratis dan hasil ekspor tanpa watermark.'],
+  ['Ada biaya atau paket premium?', 'Tidak ada. Semua fitur gratis dan hasil ekspor tanpa watermark.'],
   ['Fotoku diunggah ke server?', 'Tidak. Foto dan video dari galeri hanya diproses di perangkatmu. Server hanya dipakai untuk membaca link TikTok atau Alight Motion yang kamu tempel.'],
   ['Boleh tutup tab waktu ekspor?', 'Sebaiknya jangan. Ekspor berjalan real-time di tab ini, jadi biarkan tab terbuka dan layar menyala sampai selesai.'],
 ];
+const Bolt = ({ size = 22 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+    <defs><linearGradient id="ejg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#34D399" /><stop offset="1" stopColor="#FACC15" /></linearGradient></defs>
+    <path d="M13.5 1.5 4 13.5h6.2L9 22.5l10-13h-6.3z" fill="url(#ejg)" />
+  </svg>
+);
 
 export default function App() {
   const [, up] = useReducer((x) => x + 1, 0);
   const cvRef = useRef(), pgRef = useRef(), gridRef = useRef();
   const [view, setView] = useState('home');
   const [tab, setTab] = useState('Semua');
-  const [sub, setSub] = useState('Public');
+  const [sub, setSub] = useState('Katalog Publik');
   const [q, setQ] = useState('');
   const [foto, setFoto] = useState('∞');
-  const [fotoOpen, setFotoOpen] = useState(false);
   const [saved, setSaved] = useState(() => lsGet(LS));
   const [liked, setLiked] = useState(() => lsGet(LL));
-  const [banner, setBanner] = useState(true);
   const [faq, setFaq] = useState(-1);
   const [text, setText] = useState('');
   const [msg, setMsg] = useState('');
   const [em, setEm] = useState('');
+  const [diag, setDiag] = useState('');
   const [playing, setPlaying] = useState(false);
   const [res, setRes] = useState('720');
   const [busy, setBusy] = useState(false);
@@ -381,7 +389,15 @@ export default function App() {
   const [saveName, setSaveName] = useState('');
   const [jsonBox, setJsonBox] = useState('');
 
-  useEffect(() => { R.ui = { setPlaying, setEm }; return () => stopPlay(); }, []);
+  useEffect(() => {
+    R.ui = { setPlaying, setEm };
+    if (!document.getElementById('eljajj-fonts')) {
+      const l = document.createElement('link'); l.id = 'eljajj-fonts'; l.rel = 'stylesheet';
+      l.href = 'https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@600;800&family=Space+Grotesk:wght@400;500;700&display=swap';
+      document.head.appendChild(l);
+    }
+    return () => stopPlay();
+  }, []);
   useEffect(() => {
     if (view === 'editor') { R.cv = cvRef.current; R.pg = pgRef.current; applySize(720); frame(0); }
     else { stopPlay(); R.cv = null; R.pg = null; }
@@ -452,6 +468,18 @@ export default function App() {
     openEditor(); redraw();
     if (d.audioUrl) await loadAudio(d.audioUrl, serverOk); else setMsg((m) => `${m}\nMusik tidak tersedia; pilih lagu dari perangkat.`);
   }
+  async function diagnose() {
+    setDiag('Memeriksa…');
+    const test = 'https://www.tiktok.com/@tiktok/video/6718335390845095173', lines = [];
+    const a = await callApi(test);
+    lines.push(`1) Server /api/fetch-preset: status ${a.status || '-'}${a.err ? ' · ' + a.err : ''} · ${a.ct || 'tanpa content-type'}`);
+    lines.push(a.json ? `   balasan: ${JSON.stringify(a.json).slice(0, 220)}` : `   isi: ${a.raw || '(kosong)'}`);
+    try {
+      const j = await tmo(fetch('https://www.tikwm.com/api/?url=' + encodeURIComponent(test) + '&hd=1').then((r) => r.json()), 15000);
+      lines.push(`2) TikWM langsung dari browser: code ${j.code} ${j.msg || ''}`);
+    } catch (e) { lines.push(`2) TikWM langsung dari browser: GAGAL (${e.message}); kemungkinan diblokir CORS/jaringan`); }
+    setDiag(lines.join('\n'));
+  }
   async function load() {
     const raw = text.trim(); if (!raw) { setMsg('Tempel link atau preset dulu.'); return; }
     if (/^\s*[<{]/.test(raw)) { applyAM(raw, 'teks yang ditempel', 'Preset Tempelan'); return; }
@@ -459,15 +487,16 @@ export default function App() {
     const kind = kindOf(link);
     setBusy(true); setMsg('Memproses link…');
     try {
-      if (kind === 'capcut') { autoFallback('Link CapCut tidak menyediakan file proyek.'); return; }
-      if (kind === 'other') { autoFallback('Link ini tidak didukung.', false); return; }
-      const j = await callApi(link);
+      if (kind === 'capcut') { autoFallback('Link CapCut tertutup, tidak menyediakan file proyek.'); return; }
+      if (kind === 'other') { autoFallback('Link ini tidak didukung (hanya TikTok, Alight Motion, atau CapCut).', false); return; }
+      const resp = await callApi(link), j = resp.json, why = serverWhy(resp);
       if (kind === 'tiktok') {
-        let d = j && j.ok && j.type === 'tiktok' ? j : null;
-        if (!d) { try { d = await tmo(tikwmBrowser(link), 20000); } catch (e) { autoFallback(`TikTok gagal dibaca (${e.message}).`, false); return; } }
+        let d = j && j.ok && j.type === 'tiktok' ? j : null, browserErr = '';
+        if (!d) { try { d = await tmo(tikwmBrowser(link), 20000); } catch (e) { browserErr = e.message; } }
+        if (!d) { autoFallback(`TikTok gagal dibaca.\nServer: ${why}\nBrowser langsung: ${browserErr}`, false); return; }
         await applyTikTok(d, !!j);
       } else if (j && j.ok && j.type === 'am') applyAM(j.xmlText, 'link Alight Motion', 'Preset Alight Motion');
-      else autoFallback(j ? 'Preset Alight Motion tidak bisa diunduh otomatis.' : 'Server tidak dapat dihubungi.');
+      else autoFallback(`Preset Alight Motion tidak bisa diunduh otomatis.\nServer: ${why}`);
     } catch (e) { autoFallback(`Terjadi kesalahan (${e.message}).`, false); }
     finally { setBusy(false); }
   }
@@ -488,7 +517,7 @@ export default function App() {
   };
   const dur = (i) => ((i < S.slots.length - 1 ? S.cuts[i + 1] : S.total) - S.cuts[i]).toFixed(1);
 
-  /* --- template saya --- */
+  /* --- preset saya --- */
   const copyJson = async (obj, note) => {
     const json = JSON.stringify(obj, null, 2); setJsonBox(json);
     try { await navigator.clipboard.writeText(json); setEm(`JSON tersalin. ${note}`); } catch (e) { setEm(`Salin manual dari kotak di bawah. ${note}`); }
@@ -496,75 +525,76 @@ export default function App() {
   const saveToCatalog = () => {
     const p = makePreset(saveName.trim());
     const next = [p, ...saved]; setSaved(next);
-    setEm(lsSet(LS, next) ? `"${p.title}" tersimpan ke Template saya (di HP ini).` : 'Penyimpanan penuh/diblokir browser; gunakan "Salin JSON Katalog".');
+    setEm(lsSet(LS, next) ? `"${p.title}" tersimpan ke Preset Saya (di HP ini).` : 'Penyimpanan penuh/diblokir browser; gunakan "Salin JSON Katalog".');
     S.meta = { from: 'saved', title: p.title }; up();
   };
   const delSaved = (id) => { const next = saved.filter((x) => x.id !== id); setSaved(next); lsSet(LS, next); };
 
   /* ================= Navbar ================= */
   const Nav = (
-    <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0B0B0D]/90 backdrop-blur pt-[env(safe-area-inset-top)]">
-      <div className="max-w-6xl mx-auto px-4 h-14 flex items-center gap-5">
-        <button className="flex items-center gap-2 font-extrabold text-lg text-white" onClick={() => goHome('Semua')}>
-          <span className="grid place-items-center h-7 w-7 rounded-lg bg-[#C8F904] text-black text-sm">♪</span>JJEditorViral
+    <header className="sticky top-0 z-30 border-b border-[#14532D] bg-[#06120B]/90 backdrop-blur pt-[env(safe-area-inset-top)]">
+      <div className="max-w-6xl mx-auto px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-2 sm:flex-nowrap">
+        <button className="flex items-center gap-2 text-white" style={{ fontFamily: FONT_HEAD }} onClick={() => goHome('Semua')}>
+          <span className="grid place-items-center h-9 w-9 rounded-xl border border-[#14532D] bg-[#0D2418]"><Bolt /></span>
+          <span className="font-extrabold text-lg leading-none">Elja<span className={gold}>JJ</span> Studio</span>
         </button>
-        <nav className="flex gap-4 overflow-x-auto text-sm font-semibold">
-          {[...NAV, 'Cara pakai'].map((n) => {
-            const active = n === 'Cara pakai' ? view === 'howto' : view === 'home' && tab === n;
-            return (
-              <button key={n} onClick={() => (n === 'Cara pakai' ? (stopPlay(), setView('howto')) : goHome(n))}
-                className={'whitespace-nowrap py-4 border-b-2 ' + (active ? 'text-white border-[#C8F904]' : 'text-zinc-400 border-transparent hover:text-zinc-200')}>{n}</button>
-            );
-          })}
+        <nav className="order-last sm:order-none w-full sm:w-auto sm:flex-1 flex justify-center">
+          <div className="flex gap-1 rounded-full border border-[#14532D] bg-[#0D2418] p-1 overflow-x-auto max-w-full">
+            {[...NAV, 'Cara Pakai'].map((n) => {
+              const active = n === 'Cara Pakai' ? view === 'howto' : view === 'home' && tab === n;
+              return (
+                <button key={n} onClick={() => (n === 'Cara Pakai' ? (stopPlay(), setView('howto')) : goHome(n))}
+                  className={'whitespace-nowrap rounded-full px-4 py-1.5 text-sm font-semibold transition-colors ' + (active ? 'bg-[#008744] text-white' : 'text-emerald-100/70 hover:text-white')}>{n}</button>
+              );
+            })}
+          </div>
         </nav>
+        <span className="hidden sm:block w-[148px]" aria-hidden="true" />
       </div>
     </header>
   );
   const shell = (children) => (
-    <div className="min-h-screen bg-[#0B0B0D] text-zinc-100 pb-[env(safe-area-inset-bottom)]" style={{ colorScheme: 'dark' }}>{Nav}{children}</div>
+    <div className="min-h-screen bg-[#06120B] text-emerald-50 pb-[env(safe-area-inset-bottom)]" style={{ fontFamily: FONT_UI, colorScheme: 'dark' }}>{Nav}{children}</div>
   );
 
-  /* ================= Cara pakai ================= */
+  /* ================= Cara Pakai ================= */
   if (view === 'howto') {
     const steps = [
-      ['Pilih template', 'Geser katalog di beranda lalu ketuk kartu yang cocok. Sudah punya link? Tempel di kolom atas, atau import file .xml / .alightmotion.'],
-      ['Masukkan fotomu', 'Ketuk kotak slot untuk memilih foto atau video, atau pilih banyak sekaligus dari galeri. Jumlah slot dan teks mengikuti isi template. Tambahkan lagu agar potongan mengikuti ketukan.'],
-      ['Simpan videonya', 'Ketuk Export, pilih 720p, 1080p, atau Ukuran Asli, lalu tunggu sampai selesai. MP4 tersimpan di perangkatmu tanpa watermark.'],
+      ['Pilih atau Import Preset', 'Ketuk kartu di katalog, tempel link TikTok / Alight Motion, atau import file .xml / .alightmotion. Jumlah foto dan teks mengikuti isi preset.'],
+      ['Masukkan Fotomu', 'Ketuk kotak slot untuk memilih foto/video, atau pilih banyak sekaligus dari galeri. Tambahkan lagu agar potongan dan efek mengikuti ketukan bass.'],
+      ['Ekspor MP4 Gratis Tanpa Watermark', 'Ketuk Ekspor MP4, pilih 720p, 1080p, atau Ukuran Asli, lalu tunggu sampai selesai. Hasilnya tersimpan di perangkatmu.'],
     ];
     return shell(
       <main className="max-w-5xl mx-auto px-4 py-10">
-        <h1 className="text-4xl font-extrabold">Cara <span className={lime}>pakai</span></h1>
-        <p className="text-zinc-400 mt-2 mb-8">Tiga langkah, tanpa instal aplikasi.</p>
-        <div className="grid gap-3 mb-10">
+        <h1 className="text-4xl font-extrabold" style={{ fontFamily: FONT_HEAD }}>Cara <span className={gold}>Pakai</span></h1>
+        <p className="text-emerald-100/60 mt-2 mb-8">Tiga langkah, tanpa instal aplikasi.</p>
+        <div className="grid md:grid-cols-3 gap-3 mb-10">
           {steps.map(([t, d], i) => (
-            <div key={t} className={'rounded-2xl p-4 flex gap-4 ' + (i === 0 ? 'bg-[#141417]' : '')}>
-              <span className={'grid place-items-center h-8 w-8 shrink-0 rounded-full font-bold ' + (i === 0 ? 'bg-[#C8F904] text-black' : 'bg-white/10')}>{i + 1}</span>
-              <div><h3 className="font-bold text-lg">{t}</h3><p className="text-zinc-400 text-sm mt-1">{d}</p></div>
+            <div key={t} className={panel + ' !p-5'}>
+              <span className="grid place-items-center h-9 w-9 rounded-full bg-[#008744] text-white font-bold mb-3">{i + 1}</span>
+              <h3 className="font-bold text-lg" style={{ fontFamily: FONT_HEAD }}>{t}</h3>
+              <p className="text-sm text-emerald-100/65 mt-1.5">{d}</p>
             </div>
           ))}
         </div>
-        <div className={panel + ' mb-10'}><h3 className="font-bold">Gratis</h3><p className="text-sm text-zinc-400">Ekspor sepuasnya di perangkatmu, tanpa login.</p></div>
-        <div className="grid md:grid-cols-[1fr_2fr] gap-6">
-          <h2 className="text-3xl font-extrabold">Pertanyaan umum</h2>
-          <div>
-            {FAQ.map(([qq, a], i) => (
-              <div key={qq} className="border-b border-white/10">
-                <button className="w-full flex justify-between items-center py-4 text-left font-bold" onClick={() => setFaq(faq === i ? -1 : i)}>{qq}<span className="text-xl text-zinc-400">{faq === i ? '−' : '+'}</span></button>
-                {faq === i && <p className="pb-4 text-sm text-zinc-400">{a}</p>}
-              </div>
-            ))}
-          </div>
+        <h2 className="text-3xl font-extrabold mb-3" style={{ fontFamily: FONT_HEAD }}>Pertanyaan Umum</h2>
+        <div className={panel + ' !p-0 overflow-hidden'}>
+          {FAQ.map(([qq, a], i) => (
+            <div key={qq} className={i ? 'border-t border-[#14532D]' : ''}>
+              <button className="w-full flex justify-between items-center gap-3 px-4 py-4 text-left font-bold" onClick={() => setFaq(faq === i ? -1 : i)}>{qq}<span className={'text-xl ' + gold}>{faq === i ? '−' : '+'}</span></button>
+              {faq === i && <p className="px-4 pb-4 text-sm text-emerald-100/65">{a}</p>}
+            </div>
+          ))}
         </div>
-        <div className="text-center mt-10"><button className={btnA + ' !px-8 !py-3'} onClick={() => goHome('Semua')}>Cari template</button></div>
+        <div className="text-center mt-10"><button className={btnA + ' !px-8 !py-3'} onClick={() => goHome('Semua')}>Cari Template</button></div>
       </main>
     );
   }
 
   /* ================= Beranda ================= */
   if (view === 'home') {
-    const H = HERO[tab];
     const all = [...saved.map((s) => ({ ...s, saved: true })), ...TEMPLATES.map((t) => ({ ...t, saved: false }))];
-    const base = sub === 'Template saya' ? all.filter((t) => t.saved) : sub === 'Disukai' ? all.filter((t) => liked.includes(t.id)) : all.filter((t) => !t.saved);
+    const base = sub === 'Preset Saya' ? all.filter((t) => t.saved) : sub === 'Favorit' ? all.filter((t) => liked.includes(t.id)) : all.filter((t) => !t.saved);
     const ql = q.trim().toLowerCase();
     const list = base.filter((t) => {
       const n = t.slots.length;
@@ -573,92 +603,78 @@ export default function App() {
     });
     return shell(
       <main>
-        <section className="text-center px-4 pt-12 pb-6" style={{ background: 'radial-gradient(ellipse at 50% 0%, rgba(255,255,255,.08), transparent 60%)' }}>
-          <h1 className="text-4xl sm:text-6xl font-extrabold leading-[1.05] tracking-tight">
-            {H.a}<span className={lime}>{H.b}</span>{H.c && <><br />{H.c}</>}
+        <section className="text-center px-4 pt-12 pb-8" style={{ background: 'radial-gradient(ellipse at 50% 0%, rgba(16,185,129,.22), transparent 62%)' }}>
+          <p className={'inline-block rounded-full border border-[#14532D] bg-[#0D2418] px-3 py-1 text-xs font-bold tracking-wide mb-4 ' + gold}>⚡ GRATIS · TANPA WATERMARK · TANPA LOGIN</p>
+          <h1 className="text-4xl sm:text-6xl font-extrabold leading-[1.08] tracking-tight" style={{ fontFamily: FONT_HEAD }}>
+            Bikin <span className="bg-gradient-to-r from-[#34D399] to-[#FACC15] bg-clip-text text-transparent">Video JJ Viral</span><br />dengan Fotomu Sendiri
           </h1>
           <div className="max-w-xl mx-auto mt-8 text-left">
-            <label className="block font-bold text-sm mb-2">{H.label}</label>
-            <div className="flex items-center gap-2 rounded-2xl border border-white/10 bg-[#141417] p-1.5 pl-3">
-              <span className="text-zinc-500">🔗</span>
-              <input className="flex-1 min-w-0 bg-transparent outline-none py-2 text-zinc-100 placeholder:text-zinc-500" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !busy && load()} placeholder={H.ph} />
-              <button className={btnA} disabled={busy} onClick={load}>{busy ? 'Memproses…' : 'Buat template'}</button>
-            </div>
-            <div className="flex justify-center mt-3">
-              <label className={btnB + ' cursor-pointer text-sm'}>Import File .XML / .alightmotion
+            <input className={inp + ' !py-3.5'} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !busy && load()} placeholder="Tempel link TikTok, CapCut, atau Alight Motion..." />
+            <div className="grid grid-cols-2 gap-2 mt-2">
+              <button className={btnA + ' !py-3'} disabled={busy} onClick={load}>{busy ? 'Memproses…' : 'Buat Template Sekarang'}</button>
+              <label className={btnO + ' cursor-pointer !py-3 flex items-center justify-center'}>Import File .XML / .alightmotion
                 <input className="hidden" type="file" accept=".xml,.alightmotion,text/xml,application/xml,application/zip" onChange={(e) => { onFile(e.target.files[0]); e.target.value = ''; }} /></label>
             </div>
-            {msg && <p className="text-sm text-zinc-400 mt-3 whitespace-pre-wrap">{msg}</p>}
+            {msg && <p className="text-sm text-emerald-100/70 mt-3 whitespace-pre-wrap">{msg}</p>}
+            <div className="flex items-center justify-between mt-3 text-xs text-emerald-100/50">
+              <span>Bisa dari link TikTok atau Alight Motion. Link CapCut yang tertutup memakai mode Auto-Beat.</span>
+              <button className="underline underline-offset-2 hover:text-white ml-3 shrink-0" onClick={diagnose}>Cek koneksi</button>
+            </div>
+            {diag && <pre className="mt-3 whitespace-pre-wrap rounded-xl border border-[#14532D] bg-[#0D2418] p-3 text-xs text-emerald-100/80">{diag}</pre>}
           </div>
-          <button className="mt-5 rounded-full bg-white/5 border border-white/10 px-4 py-2 text-sm text-zinc-300" onClick={() => gridRef.current && gridRef.current.scrollIntoView({ behavior: 'smooth' })}>
-            Belum punya link? <b className="text-white">Pilih template yang sudah ada</b> ↓
-          </button>
-          <p className="text-xs text-zinc-500 mt-4">Bisa dari link Alight Motion atau video TikTok. Link CapCut yang tertutup otomatis memakai mode Auto-Beat.</p>
+          <button className="mt-6 text-sm text-emerald-100/70 hover:text-white" onClick={() => gridRef.current && gridRef.current.scrollIntoView({ behavior: 'smooth' })}>Belum punya link? Pilih preset yang sudah ada ↓</button>
         </section>
 
-        <section className="max-w-6xl mx-auto px-4 pt-6" ref={gridRef}>
-          <h2 className="text-2xl font-extrabold">{H.head}</h2>
-          <p className="text-zinc-400 text-sm mt-1 mb-4">Pilih video di bawah, ganti dengan fotomu sendiri, lalu simpan jadi MP4.</p>
-          {banner && (
-            <div className="relative rounded-xl bg-[#C8F904] text-black text-center font-bold text-sm py-3 px-8 mb-4">
-              Gratis · tanpa watermark · tanpa login
-              <button className="absolute right-3 top-2.5 text-lg leading-none" onClick={() => setBanner(false)} aria-label="Tutup">×</button>
-            </div>
-          )}
-          <div className="flex flex-wrap items-center gap-3 mb-4">
-            <div className="flex gap-4 text-sm font-bold mr-auto">
-              {['Public', 'Template saya', 'Disukai'].map((s) => (
-                <button key={s} onClick={() => setSub(s)} className={'pb-1.5 border-b-2 ' + (sub === s ? 'text-white border-[#C8F904]' : 'text-zinc-400 border-transparent')}>{s}{s === 'Template saya' && saved.length ? ` ${saved.length}` : ''}{s === 'Disukai' && liked.length ? ` ${liked.length}` : ''}</button>
+        <section className="max-w-6xl mx-auto px-4 pt-4" ref={gridRef}>
+          <h2 className="text-2xl font-extrabold" style={{ fontFamily: FONT_HEAD }}>{HEAD[tab]}</h2>
+          <p className="text-emerald-100/60 text-sm mt-1 mb-4">Pilih kartu, ganti dengan fotomu sendiri, lalu simpan jadi MP4.</p>
+          <div className="flex gap-5 text-sm font-bold mb-3 border-b border-[#14532D]">
+            {['Katalog Publik', 'Preset Saya', 'Favorit'].map((s) => (
+              <button key={s} onClick={() => setSub(s)} className={'pb-2.5 -mb-px border-b-2 ' + (sub === s ? 'text-white border-[#FACC15]' : 'text-emerald-100/60 border-transparent hover:text-white')}>
+                {s}{s === 'Preset Saya' && saved.length ? ` (${saved.length})` : ''}{s === 'Favorit' && liked.length ? ` (${liked.length})` : ''}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 mb-4">
+            <input className={inp + ' !w-full sm:!w-64'} type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Cari preset…" />
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-emerald-100/50 mr-1">🖼 Jumlah foto</span>
+              {FOTO.map((f) => (
+                <button key={f} onClick={() => setFoto(f)} className={'rounded-lg px-2.5 py-1.5 text-sm font-bold min-w-[2.25rem] transition-colors ' + (foto === f ? 'bg-[#FACC15] text-black' : 'border border-[#14532D] bg-[#0D2418] text-emerald-100/80 hover:border-[#10B981]')}>{f === '∞' ? 'Semua (∞)' : f}</button>
               ))}
-            </div>
-            <input className={inp + ' !w-48 sm:!w-60'} type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Cari template…" />
-            <div className="relative">
-              <button className={btnB + ' flex items-center gap-2'} onClick={() => setFotoOpen((o) => !o)}>🖼 Foto{foto !== '∞' ? ` · ${foto}` : ''}</button>
-              {fotoOpen && (
-                <div className="absolute right-0 mt-2 w-72 z-20 rounded-2xl border border-white/10 bg-[#141417] p-4 shadow-2xl text-center">
-                  <div className="text-4xl mb-1">🗂</div>
-                  <p className="font-bold mb-3">Berapa aja boleh</p>
-                  <div className="flex rounded-2xl border-2 border-white/80 p-1 gap-1">
-                    {FOTO.map((f) => (
-                      <button key={f} onClick={() => { setFoto(f); setFotoOpen(false); }} className={'flex-1 rounded-xl py-2 text-sm font-bold ' + (foto === f ? 'bg-[#C8F904] text-black' : 'text-zinc-300 hover:bg-white/10')}>{f}</button>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
           </div>
 
           {!list.length && (
-            <p className="text-sm text-zinc-500 py-10 text-center">
-              {sub === 'Template saya' && !saved.length ? 'Belum ada template tersimpan. Import file XML/.alightmotion lalu ketuk "Simpan ke Template saya".' : sub === 'Disukai' && !liked.length ? 'Belum ada yang disukai. Ketuk ♡ pada kartu.' : 'Tidak ada template yang cocok.'}
+            <p className="text-sm text-emerald-100/50 py-10 text-center">
+              {sub === 'Preset Saya' && !saved.length ? 'Belum ada preset tersimpan. Import file XML/.alightmotion lalu ketuk "Simpan ke Preset Saya".' : sub === 'Favorit' && !liked.length ? 'Belum ada favorit. Ketuk ♡ pada kartu.' : 'Tidak ada preset yang cocok.'}
             </p>
           )}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 pb-6">
             {list.map((t) => (
               <div key={t.id}>
-                <button className="relative block w-full rounded-2xl overflow-hidden border border-white/10" style={{ aspectRatio: '9/16', background: `linear-gradient(160deg,hsl(${t.hue},65%,38%),hsl(${t.hue + 50},65%,12%))` }} onClick={() => openPreset(t)}>
-                  <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 mx-auto flex items-end gap-0.5 p-1 rounded-lg bg-black/20" style={{ width: t.ratio === '1:1' ? '92%' : '70%', aspectRatio: t.ratio === '1:1' ? '1/1' : '9/16' }}>
-                    {t.slots.map((x, i) => { const w = typeof x === 'number' ? x : (x.sec || 2) * (t.bpm / 60); return <i key={i} className="flex-1 bg-white/70 rounded-sm" style={{ height: `${15 + Math.min(w, 6) * 12}%` }} />; })}
-                  </div>
-                  <span className="absolute top-2 left-2 rounded-lg bg-black/70 px-2 py-1 text-xs font-mono">🖼 {t.slots.length}</span>
-                  <span className="absolute top-2 right-2 rounded-lg bg-black/70 px-2 py-1 text-xs font-mono">{fmt(durOf(t))}</span>
-                  <span className="absolute bottom-8 left-2 rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] font-bold">{t.ratio} · {(t.texts || []).length ? 'ada teks' : 'tanpa teks'}</span>
-                  <span className="absolute bottom-0 left-0 h-1 w-1/3 bg-[#C8F904]" />
-                </button>
+                <div className="relative rounded-2xl overflow-hidden border-2 border-[#14532D] hover:border-[#10B981] transition-colors" style={{ aspectRatio: '9/16', background: `linear-gradient(160deg,hsl(${t.hue},55%,30%),#06120B 85%)` }}>
+                  <button className="absolute inset-0 w-full" onClick={() => openPreset(t)} aria-label={`Buka ${t.title}`}>
+                    <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 mx-auto flex items-end gap-0.5 p-1 rounded-lg bg-black/25" style={{ width: t.ratio === '1:1' ? '92%' : '70%', aspectRatio: t.ratio === '1:1' ? '1/1' : '9/16' }}>
+                      {t.slots.map((x, i) => { const w = typeof x === 'number' ? x : (x.sec || 2) * (t.bpm / 60); return <i key={i} className="flex-1 bg-white/70 rounded-sm" style={{ height: `${15 + Math.min(w, 6) * 12}%` }} />; })}
+                    </div>
+                  </button>
+                  <span className="pointer-events-none absolute top-2 left-2 rounded-lg bg-black/70 px-2 py-1 text-xs font-bold">🖼 {t.slots.length}</span>
+                  <span className={'pointer-events-none absolute top-2 right-2 rounded-lg bg-black/70 px-2 py-1 text-xs font-bold ' + gold}>{fmt(durOf(t))}</span>
+                  <span className="pointer-events-none absolute bottom-2 left-2 rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] font-bold">{t.ratio} · {(t.texts || []).length ? 'ada teks' : 'tanpa teks'}</span>
+                  <button className={'absolute bottom-1.5 right-2 text-2xl leading-none drop-shadow ' + (liked.includes(t.id) ? gold : 'text-white/80')} onClick={() => toggleLike(t.id)} aria-label="Suka">{liked.includes(t.id) ? '♥' : '♡'}</button>
+                </div>
                 <div className="flex items-center justify-between gap-2 mt-2 px-0.5">
                   <b className="text-sm truncate">{t.title}</b>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {t.saved && <button className="text-xs text-zinc-400 hover:text-white" onClick={() => delSaved(t.id)}>Hapus</button>}
-                    <button className={'text-lg leading-none ' + (liked.includes(t.id) ? lime : 'text-zinc-400')} onClick={() => toggleLike(t.id)} aria-label="Suka">{liked.includes(t.id) ? '♥' : '♡'}</button>
-                  </div>
+                  {t.saved && <button className="text-xs text-emerald-100/50 hover:text-white shrink-0" onClick={() => delSaved(t.id)}>Hapus</button>}
                 </div>
               </div>
             ))}
           </div>
-          {sub === 'Template saya' && saved.length > 0 && (
+          {sub === 'Preset Saya' && saved.length > 0 && (
             <div className="pb-10">
-              <button className={btnB + ' text-sm'} onClick={() => copyJson(saved.map(({ saved: _s, ...r }) => r), 'Tempel sebagai isi array di src/templates.json.')}>Salin JSON semua template saya</button>
-              {em && <p className="text-xs text-zinc-400 mt-2">{em}</p>}
+              <button className={btnB + ' text-sm'} onClick={() => copyJson(saved.map(({ saved: _s, ...r }) => r), 'Tempel sebagai isi array di src/templates.json.')}>Salin JSON semua preset saya</button>
+              {em && <p className="text-xs text-emerald-100/60 mt-2">{em}</p>}
               {jsonBox && <textarea readOnly className={inp + ' mt-2 font-mono text-xs'} rows={6} value={jsonBox} onFocus={(e) => e.target.select()} />}
             </div>
           )}
@@ -672,10 +688,10 @@ export default function App() {
     <main className="max-w-5xl mx-auto px-4 py-4">
       <div className="flex items-center justify-between gap-2 mb-3">
         <button className={btnB + ' !py-2'} onClick={() => goHome(tab)}>← Beranda</button>
-        <b className="truncate">{(S.meta && S.meta.title) || 'Editor'}</b>
+        <b className="truncate" style={{ fontFamily: FONT_HEAD }}>{(S.meta && S.meta.title) || 'Editor'}</b>
         <button className={btnB + ' !py-2 text-sm'} onClick={() => setAdv((a) => !a)}>{adv ? 'Tutup' : 'Lanjutan'}</button>
       </div>
-      {msg && <p className="text-sm text-zinc-400 mb-3 whitespace-pre-wrap">{msg}</p>}
+      {msg && <p className="text-sm text-emerald-100/70 mb-3 whitespace-pre-wrap">{msg}</p>}
       {picker && !S.locked && (
         <div className={panel + ' mb-3'}>
           <p className="text-sm mb-2">Berapa foto/video yang ingin dipakai? (1–20)</p>
@@ -693,17 +709,17 @@ export default function App() {
             <button className={btnA + ' flex-1'} onClick={() => (R.playing ? stopPlay() : startPlay())}>{playing ? '⏸ Jeda' : '▶ Putar'}</button>
             <button className={btnB} onClick={() => { stopPlay(); frame(0); if (R.pg) R.pg.style.width = '0'; }}>⏹</button>
           </div>
-          <div className="h-1.5 bg-white/10 rounded mt-3 overflow-hidden"><i ref={pgRef} className="block h-full w-0 bg-[#C8F904]" /></div>
+          <div className="h-1.5 bg-[#06120B] rounded mt-3 overflow-hidden"><i ref={pgRef} className="block h-full w-0 bg-[#FACC15]" /></div>
           <div className="flex gap-2 mt-3">
             <select className={inp} value={res} onChange={(e) => setRes(e.target.value)}>
               <option value="720">720p</option><option value="1080">1080p</option><option value="orig">Ukuran Asli</option>
             </select>
-            <button className={btnA + ' whitespace-nowrap'} onClick={() => startExport(res === 'orig' ? 'orig' : +res)}>⬇ Export</button>
+            <button className={btnA + ' whitespace-nowrap'} onClick={() => startExport(res === 'orig' ? 'orig' : +res)}>⬇ Ekspor MP4</button>
           </div>
-          {em && <p className="text-xs text-zinc-400 mt-2">{em}</p>}
+          {em && <p className="text-xs text-emerald-100/60 mt-2">{em}</p>}
           {refUrl && (
             <div className="mt-3">
-              <p className="text-xs text-zinc-500 mb-1">Video referensi (tanpa watermark)</p>
+              <p className="text-xs text-emerald-100/50 mb-1">Video referensi (tanpa watermark)</p>
               <video src={refUrl} controls playsInline className="w-full max-w-[340px] mx-auto rounded-xl bg-black" />
             </div>
           )}
@@ -711,25 +727,25 @@ export default function App() {
 
         <div className="grid gap-3 content-start">
           <div className={panel}>
-            <h2 className="text-xs uppercase tracking-wider text-zinc-500 mb-2">Lagu</h2>
+            <h2 className="text-xs uppercase tracking-wider text-emerald-100/50 mb-2">Lagu</h2>
             <label className="block text-sm">Pilih lagu dari galeri (beat dideteksi otomatis)
               <input className={inp + ' mt-1'} type="file" accept="audio/*,video/*" onChange={(e) => onMusic(e.target.files[0])} /></label>
-            <p className="text-xs text-zinc-500 mt-1">{S.an ? `Terdeteksi${S.an.bpm ? ' ~' + S.an.bpm + ' BPM' : ''}, ${S.an.onsets.length} hentakan bass.` : 'Tanpa lagu, ritme standar dipakai.'}</p>
+            <p className="text-xs text-emerald-100/50 mt-1">{S.an ? `Terdeteksi${S.an.bpm ? ' ~' + S.an.bpm + ' BPM' : ''}, ${S.an.onsets.length} hentakan bass.` : 'Tanpa lagu, ritme standar dipakai.'}</p>
           </div>
 
           <div className={panel}>
-            <h2 className="text-xs uppercase tracking-wider text-zinc-500 mb-2">Ketuk kotak untuk memilih foto ({S.slots.length}{S.locked ? ' · terkunci sesuai preset' : ''}{S.texts.length ? ` · ${S.texts.length} teks` : ' · tanpa teks'})</h2>
+            <h2 className="text-xs uppercase tracking-wider text-emerald-100/50 mb-2">Ketuk kotak untuk memilih foto ({S.slots.length}{S.locked ? ' · terkunci sesuai preset' : ''}{S.texts.length ? ` · ${S.texts.length} teks` : ' · tanpa teks'})</h2>
             {S.slots.length > 0 && (
               <label className={btnA + ' block text-center cursor-pointer mb-2'}>Pilih banyak foto sekaligus
                 <input className="hidden" type="file" multiple accept="image/*,video/*" onChange={(e) => { fillMany(e.target.files); e.target.value = ''; }} /></label>
             )}
             <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
               {S.slots.map((s, i) => (
-                <label key={i} className="relative block rounded-xl overflow-hidden border-2 border-dashed border-white/20 cursor-pointer bg-[#0B0B0D]" style={{ aspectRatio: S.ratio === '1:1' ? '1/1' : '9/16' }}>
+                <label key={i} className="relative block rounded-xl overflow-hidden border-2 border-dashed border-[#14532D] hover:border-[#10B981] cursor-pointer bg-[#06120B]" style={{ aspectRatio: S.ratio === '1:1' ? '1/1' : '9/16' }}>
                   {s.url && (s.type === 'v' ? <video src={s.url} muted playsInline preload="metadata" className="absolute inset-0 w-full h-full object-cover" /> : <img src={s.url} alt="" className="absolute inset-0 w-full h-full object-cover" />)}
                   <span className="absolute top-1 left-1 text-xs font-bold bg-black/70 text-white rounded px-1.5">{i + 1}</span>
-                  <span className="absolute bottom-1 right-1 text-xs bg-black/70 text-white rounded px-1.5">{dur(i)} dtk</span>
-                  {!s.url && <span className="absolute inset-0 flex items-center justify-center text-2xl text-zinc-500">＋</span>}
+                  <span className={'absolute bottom-1 right-1 text-xs bg-black/70 rounded px-1.5 ' + gold}>{dur(i)} dtk</span>
+                  {!s.url && <span className="absolute inset-0 flex items-center justify-center text-2xl text-emerald-200/40">＋</span>}
                   <input className="hidden" type="file" accept="image/*,video/*" onChange={(e) => setMedia(s, e.target.files[0])} />
                 </label>
               ))}
@@ -738,11 +754,11 @@ export default function App() {
 
           {S.meta && S.meta.from === 'xml' && (
             <div className={panel}>
-              <h2 className="text-xs uppercase tracking-wider text-zinc-500 mb-2">Template saya</h2>
+              <h2 className="text-xs uppercase tracking-wider text-emerald-100/50 mb-2">Preset Saya</h2>
               <input className={inp} value={saveName} onChange={(e) => setSaveName(e.target.value)} placeholder="Nama preset" />
               <div className="flex flex-wrap gap-2 mt-2">
-                <button className={btnA + ' flex-1'} onClick={saveToCatalog}>Simpan ke Template saya</button>
-                <button className={btnB} onClick={() => copyJson(makePreset(saveName.trim()), 'Tambahkan objek ini ke array di src/templates.json (GitHub) agar muncul untuk semua pengguna.')}>Salin JSON Katalog</button>
+                <button className={btnA + ' flex-1'} onClick={saveToCatalog}>Simpan ke Preset Saya</button>
+                <button className={btnO} onClick={() => copyJson(makePreset(saveName.trim()), 'Tambahkan objek ini ke array di src/templates.json (GitHub) agar muncul untuk semua pengguna.')}>Salin JSON Katalog</button>
               </div>
               {jsonBox && <textarea readOnly className={inp + ' mt-2 font-mono text-xs'} rows={6} value={jsonBox} onFocus={(e) => e.target.select()} />}
             </div>
@@ -750,7 +766,7 @@ export default function App() {
 
           {adv && (
             <div className={panel}>
-              <h2 className="text-xs uppercase tracking-wider text-zinc-500 mb-2">Mode Lanjutan</h2>
+              <h2 className="text-xs uppercase tracking-wider text-emerald-100/50 mb-2">Mode Lanjutan</h2>
               <div className="grid grid-cols-2 gap-2">
                 <label className="text-sm">Gaya efek
                   <select className={inp} value={S.style} onChange={(e) => setP(S, 'style', e.target.value)}>
@@ -759,9 +775,9 @@ export default function App() {
                 <label className="text-sm">BPM<input className={inp} type="number" min={60} max={220} value={S.bpm} onChange={(e) => setP(S, 'bpm', Math.max(60, +e.target.value || 128))} /></label>
                 <label className="text-sm">Rasio
                   <select className={inp} value={S.ratio} onChange={(e) => setP(S, 'ratio', e.target.value)}><option value="9:16">9:16</option><option value="1:1">1:1</option></select></label>
-                <label className="text-sm">Intensitas<input className="w-full mt-3" type="range" min={0} max={1.2} step={0.1} value={S.int} onChange={(e) => setP(S, 'int', +e.target.value)} /></label>
+                <label className="text-sm">Intensitas<input className="w-full mt-3 accent-[#10B981]" type="range" min={0} max={1.2} step={0.1} value={S.int} onChange={(e) => setP(S, 'int', +e.target.value)} /></label>
               </div>
-              {S.texts.length > 0 && <h3 className="text-xs uppercase tracking-wider text-zinc-500 mt-4 mb-2">Teks dari preset</h3>}
+              {S.texts.length > 0 && <h3 className="text-xs uppercase tracking-wider text-emerald-100/50 mt-4 mb-2">Teks dari preset</h3>}
               {S.texts.map((x, i) => (
                 <div key={i} className="flex gap-2 mb-2">
                   <input className={inp} value={x.t} onChange={(e) => setP(x, 't', e.target.value)} />
